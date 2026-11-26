@@ -25,34 +25,49 @@
 
 import Constants from "expo-constants";
 
-// === Backend URL — Priorità lettura (v70.22 memoria-device integration) ======
-// 1) `Constants.expoConfig.extra.EXPO_BACKEND_URL` → iniettato dal profilo EAS
-//    `testmemoria-ios` (app.config.js). Usato per build TEST isolata su backend
-//    Railway di test, senza modificare il codice sorgente.
-// 2) `extra.ollenyaMemoryReviewBackend` → legacy path review build (non più usato
-//    nell'app principale, ma preservato per compat).
-// 3) Fallback hardcoded Railway produzione.
-// Il profilo `testmemoria-ios` setta ESCLUSIVAMENTE (1), nessun fallback a prod.
-const extra = Constants.expoConfig?.extra as any;
-const envBackendUrl: string | undefined =
-  (typeof extra?.EXPO_BACKEND_URL === "string" && extra.EXPO_BACKEND_URL) ||
-  (typeof process.env.EXPO_PUBLIC_BACKEND_URL === "string" && process.env.EXPO_PUBLIC_BACKEND_URL) ||
-  undefined;
+// === Backend URL — Priorità lettura (v70.22 post-fix 2026-11-26) ============
+// COMPORTAMENTO v70.19 RIPRISTINATO: Emergent SOVRASCRIVE `/frontend/.env` al
+// momento di Publish con il proprio dominio preview (`app-finder-408.preview.
+// emergentagent.com`), rompendo la build iOS 1.0.328 su TestFlight (zero
+// richieste a Railway, HTTP 520 da Cloudflare edge Emergent).
+//
+// Fix chirurgico:
+//  1) NON leggiamo più `process.env.EXPO_PUBLIC_BACKEND_URL` (canale Emergent).
+//  2) Leggiamo SOLO `extra.EXPO_BACKEND_URL` iniettato da `app.config.js`
+//     (canale non toccato da Emergent; usato solo per modalità testmemoria).
+//  3) Scartiamo QUALSIASI valore che contenga `.emergentagent.com` o
+//     `.emergent.host` (safeguard: se Emergent trovasse un modo di
+//     iniettare l'URL preview anche in extra, non lo accettiamo).
+//  4) Fallback: Railway produzione hardcoded.
+const RAILWAY_PROD_URL = "https://koda-backend-production-4a34.up.railway.app";
 
-// v70.22 guard: in build 'testmemoria-ios' il backend test è OBBLIGATORIO.
-// Se per qualunque motivo l'env var non è stata iniettata a build-time,
-// NON vogliamo fallback silenzioso alla produzione → errore esplicito.
-if (extra?.ollenyaTestmemoria === true && !envBackendUrl) {
+function isEmergentHost(url: string): boolean {
+  return /\.(emergentagent\.com|emergent\.host)/i.test(url);
+}
+
+const extra = Constants.expoConfig?.extra as any;
+const extraBackend = typeof extra?.EXPO_BACKEND_URL === "string"
+  ? extra.EXPO_BACKEND_URL : undefined;
+
+// Safeguard: se extra.EXPO_BACKEND_URL dovesse contenere un dominio Emergent
+// (preview sandbox), lo scartiamo e ignoriamo anche il flag testmemoria.
+const safeExtraBackend = extraBackend && !isEmergentHost(extraBackend)
+  ? extraBackend : undefined;
+
+// v70.22 guard: in build 'testmemoria-ios' extra.EXPO_BACKEND_URL DEVE essere
+// valido (non Emergent). Se rotto → errore esplicito, no fallback a prod.
+if (extra?.ollenyaTestmemoria === true && !safeExtraBackend) {
   throw new Error(
-    "[backendUrl] Build testmemoria-ios richiede EXPO_PUBLIC_BACKEND_URL. Nessun fallback a produzione consentito."
+    "[backendUrl] Build testmemoria-ios richiede extra.EXPO_BACKEND_URL valido " +
+    "(non dominio Emergent). Nessun fallback a produzione consentito."
   );
 }
 
-export const KODA_BACKEND_URL = envBackendUrl
-  ? envBackendUrl.replace(/\/$/, "")
+export const KODA_BACKEND_URL = (safeExtraBackend
+  ? safeExtraBackend
   : extra?.ollenyaLocalMemoryReview === true
   ? (extra.ollenyaMemoryReviewBackend || "http://localhost:8001")
-  : "https://koda-backend-production-4a34.up.railway.app";
+  : RAILWAY_PROD_URL).replace(/\/$/, "");
 
 /**
  * Costruisce l'URL WebSocket per l'endpoint /api/voice/stream.
