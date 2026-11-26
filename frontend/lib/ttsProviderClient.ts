@@ -267,14 +267,17 @@ let _cachedPrefs: TTSPrefs | null = null;
 const _prefsListeners = new Set<(prefs: TTSPrefs) => void>();
 
 function _apiBase(): string {
+  // === 2026-11-27 (Fabio) — SOLO API_BASE centralizzato =================
+  // Rimosso fallback a process.env.EXPO_PUBLIC_BACKEND_URL: Emergent lo
+  // sovrascrive con il dominio preview → rischio di chiamate TTS/dev
+  // routate al sandbox invece che a Railway prod. API_BASE è ancorato a
+  // KODA_BACKEND_URL (hardcoded + safeguard), unica fonte di verità.
   try {
     if (typeof API_BASE === "string" && API_BASE.length > 0) {
       return API_BASE.replace(/\/$/, "");
     }
   } catch {}
-  return (
-    (process.env.EXPO_PUBLIC_BACKEND_URL || "").replace(/\/$/, "") || ""
-  );
+  return "";
 }
 
 async function _authHeaders(): Promise<Record<string, string>> {

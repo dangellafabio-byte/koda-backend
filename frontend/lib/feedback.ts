@@ -11,13 +11,13 @@
  * /api/feedback con {event_id, feedback_type, feedback_category}.
  * Nessun user_id passa mai in questo flow.
  */
-import Constants from "expo-constants";
-
-const BACKEND_URL: string =
-  (Constants?.expoConfig?.extra as any)?.EXPO_BACKEND_URL ||
-  process.env.EXPO_PUBLIC_BACKEND_URL ||
-  process.env.EXPO_BACKEND_URL ||
-  "";
+// === 2026-11-27 (Fabio) — centralizzato su API_BASE ======================
+// Prima leggeva process.env.EXPO_PUBLIC_BACKEND_URL / EXPO_BACKEND_URL →
+// stessa falla di backendUrl pre-fix: Emergent sovrascriveva l'env con il
+// dominio preview sandbox → il feedback rimbalzava su un backend non
+// raggiungibile. Ora passa SEMPRE da API_BASE, che è ancorato a
+// KODA_BACKEND_URL (Railway prod hardcoded + safeguard anti-Emergent).
+import { API_BASE } from "./api";
 
 export type FeedbackType = "negative";  // unico valore ammesso in v2
 export type FeedbackCategory =
@@ -37,9 +37,9 @@ export async function submitFeedback(
   feedbackCategory: FeedbackCategory,
 ): Promise<FeedbackSubmitResult> {
   if (!eventId) return { ok: false, status: 0, error: "missing_event_id" };
-  if (!BACKEND_URL) return { ok: false, status: 0, error: "no_backend_url" };
+  if (!API_BASE) return { ok: false, status: 0, error: "no_backend_url" };
   try {
-    const res = await fetch(`${BACKEND_URL}/api/feedback`, {
+    const res = await fetch(`${API_BASE}/feedback`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({

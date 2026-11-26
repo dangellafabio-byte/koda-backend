@@ -52,7 +52,17 @@ const Context = createContext<MemoryView>({
 export const useLocalMemory = () => useContext(Context);
 
 export function LocalMemoryProvider({children}: {children: React.ReactNode}) {
-  const enabled = Constants.expoConfig?.extra?.ollenyaLocalMemoryReview === true &&
+  // === 2026-11-27 (Fabio) — attivazione nella build standard ============
+  // Prima dipendeva solo da `ollenyaLocalMemoryReview`, che però viene
+  // impostato esclusivamente nel branch "review" di app.config.js (bundle
+  // separato, progetto EAS diverso). La build standard Emergent restava
+  // con enabled=false → nessuna memoria locale. Ora accettiamo anche il
+  // nuovo flag `ollenyaLocalMemoryEnabled` (impostato in app.config.js per
+  // la build standard e per testmemoria-ios). Semantica identica: SQLCipher
+  // store + ConversationMemory attivi su iOS/Android.
+  const extra = Constants.expoConfig?.extra as any;
+  const enabled = (extra?.ollenyaLocalMemoryReview === true ||
+                   extra?.ollenyaLocalMemoryEnabled === true) &&
     (Platform.OS === 'ios' || Platform.OS === 'android');
   const {user, loading} = useAuth();
   const account = !loading && enabled ? user?.email.trim().toLowerCase() : undefined;

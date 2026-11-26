@@ -528,7 +528,7 @@ export default function Taccuino() {
   // in realtà erano dentro. Ora l'unica fonte di verità è QUI SOPRA.
   const OLLENYA_BUILD_SHORT_TAG = Platform.OS === "android"
     ? "build-v70.22-android-ptt-playback"
-    : (process.env.EXPO_PUBLIC_BACKEND_URL?.includes("easygoing-nature") ? "build-v70.22-testmemoria-ios" : "build-v70.20-hands-free-swipe");
+    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.22-testmemoria-ios" : "build-v70.20-hands-free-swipe");
   const OLLENYA_BUILD_DATE = "2026-11-18";
   useEffect(() => {
     console.log(

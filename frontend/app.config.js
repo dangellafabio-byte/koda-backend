@@ -11,6 +11,8 @@ module.exports = ({config}) => {
   // Se il profilo build è testmemoria-ios → forza updates.enabled=false,
   // segnala a runtime che siamo in testmemoria (extra.ollenyaTestmemoria=true)
   // così backendUrl.ts rifiuta qualsiasi fallback alla produzione.
+  // 2026-11-27: attiva anche memoria locale cifrata (ollenyaNativeCandidate
+  // + ollenyaLocalMemoryEnabled) → LocalMemoryProvider inizializza SQLCipher.
   if (process.env.EAS_BUILD_PROFILE === 'testmemoria-ios') {
     const envBackend = process.env.EXPO_PUBLIC_BACKEND_URL || '';
     if (!envBackend.startsWith('https://easygoing-nature-testmemoria.')) {
@@ -21,11 +23,36 @@ module.exports = ({config}) => {
     return {
       ...config,
       updates: { ...(config.updates || {}), enabled: false },
-      extra: { ...(config.extra || {}), ollenyaTestmemoria: true, EXPO_BACKEND_URL: envBackend },
+      extra: {
+        ...(config.extra || {}),
+        ollenyaTestmemoria: true,
+        ollenyaNativeCandidate: true,
+        ollenyaLocalMemoryEnabled: true,
+        EXPO_BACKEND_URL: envBackend,
+      },
     };
   }
   if (isolated && !review) throw Error('Isolated build requires the full review app');
-  if (!smoke && !review) return config;
+  if (!smoke && !review) {
+    // === Standard Emergent build (2026-11-27 Fabio) =======================
+    // Nessun candidato memoria review/smoke → è la build "normale" (Publish
+    // dal pulsante Emergent). Attiviamo memoria locale cifrata SQLCipher
+    // anche qui: stesso bundle/progetto EAS/credenziali, backend Railway
+    // prod (deciso da backendUrl.ts, immune al preview Emergent).
+    //   - ollenyaNativeCandidate=true   → sblocca nativeMemoryTestPlatform()
+    //   - ollenyaLocalMemoryEnabled=true → sblocca LocalMemoryProvider.enabled
+    // NON impostiamo ollenyaLocalMemoryReview (quello cambierebbe anche la
+    // selezione backend in backendUrl.ts → localhost) né ollenyaDevice* (che
+    // richiedono un backend di test).
+    return {
+      ...config,
+      extra: {
+        ...(config.extra || {}),
+        ollenyaNativeCandidate: true,
+        ollenyaLocalMemoryEnabled: true,
+      },
+    };
+  }
   if (smoke && review) throw Error('Select one memory candidate');
   const entry = require('./package.json').main;
   if (review && entry !== 'expo-router/entry') throw Error('The review candidate requires the main app entry point');
