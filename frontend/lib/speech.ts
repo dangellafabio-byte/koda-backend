@@ -1254,7 +1254,7 @@ export async function fastConverse(
                   `tts_voice_id=${(ev.tts_voice_id ?? "?").toString().slice(0, 12)}... ` +
                   `tts_lang=${ev.tts_lang ?? "?"} ` +
                   `tts_model=${ev.tts_model ?? "?"} ` +
-                  `reply_preview=${JSON.stringify(ev.reply_preview ?? "").slice(0, 160)}`
+                  `reply_chars=${(ev.reply || "").length}`
                 );
               }
               meta = {
@@ -1531,6 +1531,10 @@ async function _writeMp3ToFile(bytes: Uint8Array, idx: number): Promise<string |
  *  Se la scrittura su FS hanga o fallisce, riproduciamo il MP3 direttamente
  *  da memoria via data URI. Più lento del FS path normalmente, ma non
  *  dipende dal lock del FileSystem iOS → bypassa il hang. */
+export async function playPrivateVoice(mp3: string): Promise<boolean> {
+  return playElevenLabsNativeFromUrl('data:audio/mpeg;base64,' + mp3);
+}
+
 async function _playMp3FromMemoryFallback(
   bytes: Uint8Array,
   onStart?: () => void,
@@ -1865,6 +1869,7 @@ export async function fastConverseWS(
 
 // ---------- Public API ----------
 export const SpeechMod = {
+  playPrivateVoice,
   isSpeaking(): boolean {
     return speakingNow;
   },
@@ -2024,9 +2029,11 @@ export const SpeechMod = {
 //  - ritorna quando arriva onDone (o errore/timeout)
 // =============================================================
 export async function voiceStreamConverse(opts: {
+  geolocationEnabled?: boolean;
   autoEndpoint?: boolean;
   ephemeral?: boolean;
   profileLang?: string;
+  localTranscriptOnly?: boolean;
   timeoutMs?: number;
   // === FIX 2026-07-26 v64.4 — voiceId client-authoritative ===
   // Se fornito, viene passato al server nel frame `start` del WS.
@@ -2190,7 +2197,7 @@ export async function voiceStreamConverse(opts: {
   };
   // Lazy import per evitare cicli (voiceStream.ts → ... → speech.ts)
   // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const { VoiceStreamSession } = require("./voiceStream");
+
 
   // === FASE B — STT ON-DEVICE (feature flag) ===
   // Se EXPO_PUBLIC_USE_CLIENT_STT=true E la piattaforma supporta STT
@@ -2200,35 +2207,16 @@ export async function voiceStreamConverse(opts: {
   //     su Android 12+ o cloud fallback su OS più vecchi)
   // Altrimenti fallback automatico al percorso Deepgram (voiceStream.ts,
   // comportamento pre-Fase B — usato solo come safety net legacy).
-  const useClientStt = process.env.EXPO_PUBLIC_USE_CLIENT_STT === "true";
-  let SessionCtor: any = VoiceStreamSession;
-  let sttSource: "native" | "deepgram" = "deepgram";
-  let sttEngine = "deepgram";
-  if (useClientStt) {
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
-      const { VoiceClientSttSession } = require("./voiceClientStt");
-      const support = await VoiceClientSttSession.isSupported();
-      if (support.supported) {
-        SessionCtor = VoiceClientSttSession;
-        sttSource = "native";
-        sttEngine =
-          Platform.OS === "ios" ? "apple_sfspeechrecognizer" : "google_speechrecognizer";
-        console.log(
-          `[OLLENYA_STT_SOURCE] engine=${sttEngine} platform=${Platform.OS} ondev=true`
-        );
-      } else {
-        console.log(
-          `[OLLENYA_STT_SOURCE] engine=deepgram (fallback, native unsupported: ${support.reason})`
-        );
-      }
-    } catch (e: any) {
-      console.log(
-        `[OLLENYA_STT_SOURCE] engine=deepgram (fallback, native probe failed: ${e?.message || e})`
-      );
-    }
-  } else {
-    console.log(`[OLLENYA_STT_SOURCE] engine=deepgram (feature flag off)`);
+  const sttSource = "native";
+  let SessionCtor: any;
+  try {
+    const { VoiceClientSttSession } = require("./voiceClientStt");
+    const support = await VoiceClientSttSession.isSupported();
+    if (!support.supported) throw new Error(support.reason);
+    SessionCtor = VoiceClientSttSession;
+  } catch {
+    clearOwnership();
+    return { ok: false, error: "offline_recognition_unavailable" };
   }
 
   if (ac.signal.aborted) return cancelled();
@@ -2496,7 +2484,7 @@ export async function voiceStreamConverse(opts: {
     let locCity: string | undefined;
     let locRegion: string | undefined;
     let locCountry: string | undefined;
-    try {
+    if (opts.geolocationEnabled && !opts.ephemeral) try {
       // eslint-disable-next-line @typescript-eslint/no-var-requires
       const geo = require("./geolocation");
       // === FIX 2026-07-24 v63.7 — parità iOS/Android (defense-in-depth) ===
@@ -2513,7 +2501,7 @@ export async function voiceStreamConverse(opts: {
         new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3500)),
       ]);
       const geoT0 = Date.now();
-      try { await refreshWithTimeout; } catch {}
+      void refreshWithTimeout.catch(() => false);
       const geoElapsed = Date.now() - geoT0;
       if (geoElapsed > 300) {
         console.log(`[OLLENYA_GEO] refresh SLOW: ${geoElapsed}ms (cap 3500ms; expected <100ms cache-hit)`);
@@ -2524,7 +2512,7 @@ export async function voiceStreamConverse(opts: {
         locRegion = cached.region;
         locCountry = cached.country;
         console.log(
-          `[OLLENYA_GEO] voiceStreamConverse → injecting ${locCity} (${locRegion || "?"}, ${locCountry || "?"})`
+          `[OLLENYA_GEO] voiceStreamConverse → location available`
         );
       } else {
         console.log(`[OLLENYA_GEO] voiceStreamConverse → no cached location (Ollenya non saprà la città)`);
@@ -2549,6 +2537,7 @@ export async function voiceStreamConverse(opts: {
 
     await session.start({
       autoEndpoint: opts.autoEndpoint,
+      localTranscriptOnly: opts.localTranscriptOnly,
       ephemeral: opts.ephemeral,
       profileLang: opts.profileLang || "it",
       locationCity: locCity,

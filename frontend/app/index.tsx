@@ -1,3 +1,5 @@
+import {getAuthToken as activeVoiceToken} from '../lib/authToken';
+import { useLocalMemory } from "../lib/localMemorySession";
 import React, { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import {
   View,
@@ -387,6 +389,7 @@ function detectCloseSessionClientSide(text: string | null | undefined): boolean 
 
 
 export default function Taccuino() {
+  const { beginTurn: beginLocalMemoryTurn, deviceText, deviceVoice, converseOnDevice } = useLocalMemory();
   // === v64.14 PROFILING — conta render del root e attiva FPS monitor
   // (attivi solo con EXPO_PUBLIC_KODA_PERF_DIAG=1)
   useRenderCounter("KODA_PERF_ROOT");
@@ -523,7 +526,9 @@ export default function Taccuino() {
   // rimaneva "v64.4-client-voice-id-ws" anche dopo aggiornamenti del vero
   // buildtag → l'utente pensava che la build non contenesse i fix mentre
   // in realtà erano dentro. Ora l'unica fonte di verità è QUI SOPRA.
-  const OLLENYA_BUILD_SHORT_TAG = "build-v70.19-ios-local-ptt";
+  const OLLENYA_BUILD_SHORT_TAG = Platform.OS === "android"
+    ? "build-v70.22-android-ptt-playback"
+    : (process.env.EXPO_PUBLIC_BACKEND_URL?.includes("easygoing-nature") ? "build-v70.22-testmemoria-ios" : "build-v70.20-hands-free-swipe");
   const OLLENYA_BUILD_DATE = "2026-11-18";
   useEffect(() => {
     console.log(
@@ -1630,7 +1635,13 @@ export default function Taccuino() {
     handsFreeRef.current = on;
     // Reset banner state: se riattiviamo dopo essere stati spenti, mostra
     // di nuovo "Dimmi, ti ascolto" al primo avvio.
-    if (on) firstListenShownRef.current = false;
+    if (on) {
+      firstListenShownRef.current = false;
+      if (Platform.OS === "ios") {
+        userInteractedRef.current = false;
+        noSpeechCountRef.current = 0;
+      }
+    }
     setHandsFreeToast(on ? "Hands-free attivo" : "Modalità manuale — tocca per parlare");
     setTimeout(() => setHandsFreeToast(null), 2500);
     try {
@@ -2611,7 +2622,9 @@ export default function Taccuino() {
   useEffect(() => {
     const isThinking = status === "transcribing" || status === "thinking";
     const userIsInTextScreen = viewMode === "reading" || inputMode === "text";
-    if (isThinking && !userIsInTextScreen) {
+    // Keep the Android manual turn on a single playback owner.
+    const manualAndroid = Platform.OS === "android" && !handsFreeRef.current;
+    if (isThinking && !userIsInTextScreen && !manualAndroid) {
       startThinkingSound();
     } else {
       stopThinkingSound();
@@ -2868,13 +2881,10 @@ export default function Taccuino() {
       return;
     }
     // === NO-SPEECH BACKOFF LOGIC (Fabio 2026-07-29) =========================
-    // Se il turno appena chiuso NON ha avuto parlato reale (no_speech
-    // timeout, WS chiusa senza transcript), incrementa il counter e applica
-    // il delay progressivo. Dopo 5 no_speech consecutivi, FERMA il loop
-    // (richiede tap utente) — evita che il mic continui a riaprirsi per
-    // ore se l'utente ha dimenticato l'app aperta (batteria + AudioSession iOS).
+    // Conta i turni silenziosi completati, anche nel percorso locale.
+    // I fallimenti di streaming hanno un contatore separato.
     let scheduleDelayMs = 450;
-    const turnWasSilent = !turnHadSpeechRef.current;
+    const turnWasSilent = streamTurnSilentRef.current ?? !turnHadSpeechRef.current;
     if (turnWasSilent) {
       noSpeechCountRef.current += 1;
       if (noSpeechCountRef.current >= MAX_NO_SPEECH_ATTEMPTS) {
@@ -3014,6 +3024,7 @@ export default function Taccuino() {
       const fromText = !!opts?.fromText;
       const txt = text.trim();
       if (!txt) return;
+      const observeLocalMemory = beginLocalMemoryTurn(fromText ? "text" : "ptt", confessionalMode);
       setError(null);
 
       // === FREEMIUM GATE DISABILITATO (richiesta utente giugno 2026) ========
@@ -3055,7 +3066,7 @@ export default function Taccuino() {
       if (!isFortezzaTurn) {
         try {
           traceMark("safety:request");
-          const sc = await api.safetyCheck(txt, false);
+          const sc = (fromText ? deviceText : deviceVoice) ? await api.deviceSafety(txt) : await api.safetyCheck(txt, false);
           traceMark("safety:response");
           if (sc.risk_detected) {
             // Rimuovi la bolla optimistic (l'utente vedrà la sua bolla
@@ -3068,6 +3079,12 @@ export default function Taccuino() {
             return; // STOP: niente invio a Claude, niente counter increment
           }
         } catch (e) {
+          if (fromText ? deviceText : deviceVoice) {
+            setTimeline(prev => prev.filter(entry => entry.id !== optimistic.id));
+            setStatus("idle");
+            setError("Controllo della conversazione non disponibile. Riprova.");
+            return;
+          }
           // Safety check fallisce → degradiamo gracefully (continuiamo).
           // Il prompt injection lato server.py rimane attivo come failsafe.
         }
@@ -3093,7 +3110,8 @@ export default function Taccuino() {
         //
         // Funziona sia in normale che in confessionale-soft (ephemeral).
         // Sealed/cifrato passa per il branch sopra (mai per qui).
-        const useFastPath = !fromText && (profile?.settings.voice_response !== false);
+        const privateVoice = !fromText && deviceVoice && !confessionalMode;
+        const useFastPath = !privateVoice && !fromText && (profile?.settings.voice_response !== false);
         if (useFastPath) {
           try {
             // Watchdog: se entro 25s non parte l'audio, abortiamo.
@@ -3248,6 +3266,7 @@ export default function Taccuino() {
               setStatus("thinking");
               // Continua col blocco standard sotto.
             } else {
+              observeLocalMemory(txt);
               // === BUG FIX 2026-06-26 ROOT CAUSE ===
               // PRIMA qui c'era `setProfile(await api.getProfile())` dopo
               // OGNI conversazione per sincronizzare counters/memory_summary
@@ -3281,20 +3300,31 @@ export default function Taccuino() {
         // is_voice_turn: !fromText → il gate `paid_quota_exhausted` scatta
         // solo sui turni voce. Chat scritta (fromText=true) resta sempre
         // illimitata come da policy prodotto (Fabio 2026-06).
-        const res = await api.converse(txt, undefined, {
+        const geo = (profile?.settings as any)?.geolocation_enabled === true ? await import("../lib/geolocation") : null;
+        const res = (fromText && deviceText) || privateVoice ? await converseOnDevice(txt, privateVoice) : await api.converse(txt, undefined, {
           ephemeral: false,
           is_voice_turn: !fromText,
+          location_city: geo?.getCachedLocation()?.city,
         });
+        observeLocalMemory(txt);
         traceMark("converse:response");
         // Replace optimistic with real, then add AI entry.
         setTimeline((prev) => {
           const filtered = prev.filter((e) => e.id !== optimistic.id);
           return [...filtered, res.user_entry, res.ai_entry];
         });
-        setProfile(res.profile);
+        if ("profile" in res) setProfile(res.profile as Profile);
         // Execute any actions (notifications, etc.) requested by the AI
         runActions(res.ai_entry.actions || []);
-        await speakIfEnabled(res.ai_entry.voice_text || res.ai_entry.text, res.ai_entry.tone || "neutral", { fromText });
+        if (privateVoice) {
+          const audio = "audio_mp3" in res ? res.audio_mp3 : undefined;
+          if (typeof audio === "string" && audio) {
+            setStatus("speaking");
+            try {
+              if (!await SpeechMod.playPrivateVoice(audio)) setError("Audio non disponibile. La risposta è in chat.");
+            } finally { setStatus("idle"); }
+          } else { setStatus("idle"); }
+        } else await speakIfEnabled(res.ai_entry.voice_text || res.ai_entry.text, res.ai_entry.tone || "neutral", { fromText });
         // === FREEMIUM COUNTER (standard flow) ===
         if (!isFortezzaTurn) {
           api.freemiumIncrement()
@@ -3428,7 +3458,7 @@ export default function Taccuino() {
         setTimeline((prev) => prev.filter((e) => e.id !== optimistic.id));
       }
     },
-    [speakIfEnabled, runActions, profile]
+    [speakIfEnabled, runActions, profile, beginLocalMemoryTurn, deviceText, deviceVoice, converseOnDevice]
   );
 
   // === CODA CONSAPEVOLE ===
@@ -3457,6 +3487,7 @@ export default function Taccuino() {
   const MAX_NO_SPEECH_ATTEMPTS = 2;
   const noSpeechCountRef = useRef(0);
   const turnHadSpeechRef = useRef(false);
+  const streamTurnSilentRef = useRef<boolean | null>(null);
   const turnHadUnrecognizedSpeechRef = useRef(false);
 
   // === OFFLINE CLIPS ANTI-LOOP (sprint 2026-06-20) ===
@@ -3569,6 +3600,8 @@ export default function Taccuino() {
       console.log("[OLLENYA_STREAM_GUARD] startTalkStreaming aborted: session already active");
       return;
     }
+    const observeLocalMemory = beginLocalMemoryTurn(autoEndpoint ? "hands-free" : "ptt", confessionalMode);
+    let localFinalText = "";
     setError(null);
     if (!convActiveRef.current) emptyTurnsRef.current = 0;
     unlockSpeech().catch(() => {});
@@ -3603,16 +3636,26 @@ export default function Taccuino() {
     };
     requestForceScroll();
     setTimeline((prev) => [...prev, optimistic]);
+    streamTurnSilentRef.current = false;
     setStatus("recording");
 
+    const measureHf = Platform.OS === "android" && autoEndpoint;
+    let readyAt: number | null = null;
+    let endAt: number | null = null;
+    let receivedText = false;
+    let endListener: { remove(): void } | undefined;
     let capturedMeta: any = null;
     let aiEntryId: string | null = null;
 
     try {
       const { voiceStreamConverse } = require("../lib/speech");
+      const captureToken = activeVoiceToken();
+      const localCapture = deviceVoice && !confessionalMode;
       const result = await voiceStreamConverse({
+        localTranscriptOnly: localCapture,
         autoEndpoint,
         ephemeral: confessionalMode,
+        geolocationEnabled: (profile?.settings as any)?.geolocation_enabled === true,
         profileLang: "it",
         // === FIX 2026-07-26 v64.4 — voiceId client-authoritative ===
         // Passiamo esplicitamente il voice_id corrente scelto dall'utente.
@@ -3668,7 +3711,22 @@ export default function Taccuino() {
           setStatus("speaking");
         },
         // === FIX 2026-07-24 v63.5 (Fix B) — mic really active ===
+        onInterim: (text: string) => {
+          if (measureHf && readyAt !== null && !receivedText && text.trim()) {
+            receivedText = true;
+            console.log(`[OLLENYA_ANDROID_HF] ready_to_first_text_ms=${Date.now() - readyAt}`);
+          }
+        },
         onRecognitionActive: () => {
+          if (measureHf && readyAt === null) {
+            readyAt = Date.now();
+            try {
+              const { ExpoSpeechRecognitionModule } = require("expo-speech-recognition");
+              endListener = ExpoSpeechRecognitionModule.addListener("speechend", () => {
+                endAt = Date.now();
+              });
+            } catch {}
+          }
           micReallyActiveRef.current = true;
           setMicReady(true);
           console.log(`[OLLENYA_MIC_GATE] mic really active — tap-stop now allowed`);
@@ -3694,6 +3752,10 @@ export default function Taccuino() {
           }
         },
         onUserFinal: (userText: string, conf: number | null, _dur: number | null) => {
+          if (measureHf) {
+            const delay = endAt === null ? "unknown" : Date.now() - endAt;
+            console.log(`[OLLENYA_ANDROID_HF] speechend_to_dispatch_ms=${delay}`);
+          }
           // === FIX 2026-06-25 v8 ===
           // Quando Deepgram emette stt_final, il microfono di fatto si è già
           // fermato (chunkLoopActive=false dentro voiceStream.ts). Senza
@@ -3724,6 +3786,7 @@ export default function Taccuino() {
           // il contatore no-speech, e resetta il contatore così i prossimi
           // eventuali no_speech ripartono dal delay più corto (450ms).
           turnHadSpeechRef.current = true;
+          localFinalText = userText;
           turnHadUnrecognizedSpeechRef.current = false;
           if (noSpeechCountRef.current > 0) {
             console.log(`[OLLENYA_HF_BACKOFF_NOSPEECH] user parlato → reset counter (era ${noSpeechCountRef.current})`);
@@ -3738,7 +3801,7 @@ export default function Taccuino() {
           if (typeof conf === "number") {
             lastSttConfidenceRef.current = conf;
             console.log(
-              `[OLLENYA_STREAM_CLIENT] user_final conf=${conf.toFixed(3)} text=${JSON.stringify(userText)}`
+              `[OLLENYA_STREAM_CLIENT] user_final conf=${conf.toFixed(3)} chars=${userText.length}`
             );
           }
           // === FIX 2026-07-03 v45 CLIENT-SIDE close_session heuristic ===
@@ -3748,7 +3811,7 @@ export default function Taccuino() {
           // Questo funziona sempre appena c'è il testo trascritto.
           if (detectCloseSessionClientSide(userText)) {
             console.log(
-              `[OLLENYA_CLOSE_SESSION] (client heuristic) matched → pausing HF loop | text=${JSON.stringify(userText)}`
+              `[OLLENYA_CLOSE_SESSION] (client heuristic) matched → pausing HF loop | chars=${userText.length}`
             );
             setCloseSessionPause(true);
             closeSessionPauseRef.current = true;
@@ -3834,6 +3897,7 @@ export default function Taccuino() {
           typeof result.error === "string" &&
           (result.error === "no_speech" || result.error === "android_no_speech");
         if (isNoSpeech) {
+          streamTurnSilentRef.current = true;
           console.log("[OLLENYA_HF_BACKOFF] skip banner: no_speech (graceful)");
           return;
         }
@@ -3853,6 +3917,13 @@ export default function Taccuino() {
           setTimeout(() => setError(null), 4000);
         }
       } else {
+        if (localCapture && localFinalText) {
+          setTimeline(prev => prev.filter(entry => entry.id !== optimisticId));
+          if (captureToken && captureToken === activeVoiceToken()) await sendText(localFinalText);
+          return;
+        }
+        observeLocalMemory(localFinalText);
+        streamTurnSilentRef.current = !turnHadSpeechRef.current && !turnHadUnrecognizedSpeechRef.current;
         // Successo → azzera il counter dei fallimenti consecutivi
         if (wsFailureCountRef.current > 0) {
           console.log(`[OLLENYA_HF_BACKOFF] resetting counter (was ${wsFailureCountRef.current})`);
@@ -3880,6 +3951,8 @@ export default function Taccuino() {
       setTimeout(() => setError(null), 4000);
     } finally {
       setStatus("idle");
+      endListener?.remove();
+      if (measureHf && !receivedText) console.log("[OLLENYA_ANDROID_HF] no interim text received");
       // v70.15: reset dei flag di turno per la prossima sessione
       turnHadUnrecognizedSpeechRef.current = false;
       // === FIX 2026-08-26 v65.2 — HF LOOP RESTART FIX (Fabio) ================
@@ -3917,8 +3990,8 @@ export default function Taccuino() {
   };
 
   // Push-to-talk (or hands-free)
-  const startTalkInternal = async (autoStopOnSilence: boolean, iosPress?: number) => {
-    const pressEnded = () => iosPress !== undefined && iosPttPressRef.current !== iosPress;
+  const startTalkInternal = async (autoStopOnSilence: boolean, localPress?: number) => {
+    const pressEnded = () => localPress !== undefined && localPttPressRef.current !== localPress;
     // === PERMESSO SPEECH RECOGNITION (Fabio 2026-08-22) =====================
     // Chiamato PRIMA di qualunque debounce/mutex. Se il permesso non c'è
     // (o è stato negato durante l'Intro Premium), mostra il pre-prompt
@@ -3969,6 +4042,7 @@ export default function Taccuino() {
     // senza transcript), il flag resta false e l'HF loop incrementerà il
     // counter e userà il delay progressivo alla prossima riapertura.
     turnHadSpeechRef.current = false;
+    streamTurnSilentRef.current = null;
 
     // === GUARD STREAMING SESSION (2026-06-28 v26 — diag log iPhone cascata) ===
     // Se una sessione WebSocket è già attiva, non aprirne un'altra. Questo
@@ -4001,7 +4075,7 @@ export default function Taccuino() {
     console.log(`[OLLENYA_FLAG] useVoiceStream=${useVoiceStream} (env="${process.env.EXPO_PUBLIC_USE_WS_VOICE_STREAM ?? "<missing>"}", platform=${Platform.OS})`);
     // Use the original device recorder for iPhone push-to-talk. Only upload
     // after release, so opening the voice socket cannot delay capture.
-    if (useVoiceStream && Platform.OS !== "web" && iosPress === undefined) {
+    if (useVoiceStream && Platform.OS !== "web" && localPress === undefined) {
       return startTalkStreaming();
     }
 
@@ -4056,7 +4130,7 @@ export default function Taccuino() {
         return;
       }
       recRef.current = rec;
-      if (iosPress !== undefined) {
+      if (localPress !== undefined) {
         setMicReady(true);
         setStatus("recording");
       }
@@ -4216,7 +4290,7 @@ export default function Taccuino() {
       // playback fails silently → user hears no AI voice.
       if (Platform.OS !== "web") {
         try {
-          const { setAudioModeAsync } = require("expo-audio");
+          const { setAudioModeAsync, setIsAudioActiveAsync } = require("expo-audio");
           await setAudioModeAsync({
             allowsRecording: false,
             playsInSilentMode: true,
@@ -4224,6 +4298,10 @@ export default function Taccuino() {
             shouldPlayInBackground: false,
             shouldRouteThroughEarpiece: false,
           });
+          if (Platform.OS === "android" && useOctoberTranscription) {
+            await setIsAudioActiveAsync(true);
+            console.log("[OLLENYA_PTT] Android playback session active after recorder release");
+          }
         } catch {}
       }
       if (!res) {
@@ -4452,6 +4530,7 @@ export default function Taccuino() {
         clearTimeout(_stt_timer);
         const isAbort = e?.name === "AbortError";
         console.warn(`[transcribe] ${sttProvider} ${isAbort ? "TIMEOUT 12s" : "network error"}: ${e?.message || e}`);
+        if (deviceVoice) throw new Error("Transcription unavailable");
         // Fallback rapido a Whisper con nuova FormData + nuovo timeout
         const fd_fb = buildFormData(res);
         const _wh_controller = new AbortController();
@@ -4471,6 +4550,7 @@ export default function Taccuino() {
       const _kt_deepgram_done = Date.now();
       console.log(`[OLLENYA_TIMING] UPLOAD_END+STT_END @${_kt_deepgram_done} (upload+stt_ms=${_kt_deepgram_done - _kt_upload_start})`);
       if (!r.ok) {
+        if (deviceVoice) throw new Error("Transcription unavailable");
         console.warn(`[transcribe] ${sttProvider} failed (${r.status}), fallback to Whisper`);
         // Ricreo FormData perché il body è già stato consumato
         const fd2 = buildFormData(res);
@@ -4507,11 +4587,11 @@ export default function Taccuino() {
       // pannello diagnostics dell'app. Se vediamo:
       //   [OLLENYA_STT_CLIENT] text="hola como estas" → Deepgram sbaglia foneticamente
       //   [OLLENYA_STT_CLIENT] text="ciao come stai" → STT OK, problema nel prompt LLM
-      console.log(`[OLLENYA_STT_CLIENT] text=${JSON.stringify(txt)} chars=${txt.length}`);
+      console.log(`[OLLENYA_STT_CLIENT] chars=${txt.length}`);
       const cls = classifyTranscript(txt);
       if (cls !== "ok") {
         // === DIAGNOSTIC LOG (fix 2026-06 cold-start) ===
-        console.warn(`[stopTalk] empty/garbled transcript. convActive=${convActiveRef.current}, txt="${txt}", cls=${cls}`);
+        console.warn(`[stopTalk] empty/garbled transcript. convActive=${convActiveRef.current}, chars=${txt.length}, cls=${cls}`);
         // CODA CONSAPEVOLE: spiegale all'utente cosa è successo
         if (convActiveRef.current) emptyTurnsRef.current += 1;
         let line: string;
@@ -4621,22 +4701,23 @@ export default function Taccuino() {
   // Guardia pttRecordingRef = true tra onPressIn e onPressOut → ci dice
   // SICURAMENTE se è stato un gesto PTT (non un tap in HF).
   const pttRecordingRef = useRef(false);
-  const iosPttPressRef = useRef(0);
-  const iosPttStartRef = useRef<Promise<void> | null>(null);
+  const [iosPttGestureActive, setIosPttGestureActive] = useState(false);
+  const localPttPressRef = useRef(0);
+  const localPttStartRef = useRef<Promise<void> | null>(null);
 
-  const startIosLocalPtt = (press: number) => {
-    const previous = iosPttStartRef.current;
+  const startLocalPtt = (press: number) => {
+    const previous = localPttStartRef.current;
     const task = (async () => {
       if (previous) await previous.catch(() => {});
-      if (iosPttPressRef.current !== press || !pttRecordingRef.current) return;
+      if (localPttPressRef.current !== press || !pttRecordingRef.current) return;
       lastStartTalkAtRef.current = 0;
       await startTalkInternal(false, press);
     })();
-    iosPttStartRef.current = task;
+    localPttStartRef.current = task;
     void task.catch((error) => {
-      console.warn("[OLLENYA_PTT] iPhone recorder startup failed", error);
+      console.warn("[OLLENYA_PTT] local recorder startup failed", error);
     }).finally(() => {
-      if (iosPttStartRef.current === task) iosPttStartRef.current = null;
+      if (localPttStartRef.current === task) localPttStartRef.current = null;
     });
   };
 
@@ -4653,9 +4734,10 @@ export default function Taccuino() {
     }
     userInteractedRef.current = true;
     pttRecordingRef.current = true;
-    const iosPress = Platform.OS === "ios" ? ++iosPttPressRef.current : undefined;
+    const localPress = (Platform.OS === "ios" || Platform.OS === "android") ? ++localPttPressRef.current : undefined;
+    if (Platform.OS === "ios") setIosPttGestureActive(true);
     const begin = () => {
-      if (iosPress !== undefined) startIosLocalPtt(iosPress);
+      if (localPress !== undefined) startLocalPtt(localPress);
       else {
         lastStartTalkAtRef.current = 0;
         void startTalk();
@@ -4672,7 +4754,7 @@ export default function Taccuino() {
       try { onBigButton(); } catch {}
       setTimeout(() => {
         if (pttRecordingRef.current &&
-          (iosPress === undefined || iosPttPressRef.current === iosPress)) begin();
+          (localPress === undefined || localPttPressRef.current === localPress)) begin();
       }, 60);
     } else {
       begin();
@@ -4682,12 +4764,13 @@ export default function Taccuino() {
   const onBigButtonPressOut = () => {
     if (!pttRecordingRef.current) return;
     pttRecordingRef.current = false;
-    if (Platform.OS === "ios") {
-      iosPttPressRef.current += 1;
+    if (Platform.OS === "ios" || Platform.OS === "android") {
+      if (Platform.OS === "ios") setIosPttGestureActive(false);
+      localPttPressRef.current += 1;
       // During permission or recorder startup there is nothing to send.
       if (!recRef.current || statusRef.current !== "recording") return;
       void stopTalk(true).catch((error) => {
-        console.warn("[OLLENYA_PTT] iPhone recorder stop failed", error);
+        console.warn("[OLLENYA_PTT] local recorder stop failed", error);
       });
       return;
     }
@@ -5898,7 +5981,11 @@ export default function Taccuino() {
                     setProfile({ ...profile, settings: nextSettings });
                     try {
                       await api.updateProfile({ settings: nextSettings });
-                    } catch {}
+                     } catch {
+                      setProfile(profile);
+                      Alert.alert("Impostazione non salvata", "Riprova quando la connessione è disponibile.");
+                      return;
+                    }
                   }}
                   trackColor={{ false: theme.muted + "55", true: bubbleAccent.color }}
                   thumbColor="#fff"
@@ -6176,12 +6263,20 @@ export default function Taccuino() {
                   setProfile({ ...profile, settings: nextSettings });
                   try {
                     await api.updateProfile({ settings: nextSettings });
-                  } catch {}
+                   } catch {
+                      setProfile(profile);
+                      Alert.alert("Impostazione non salvata", "Riprova quando la connessione è disponibile.");
+                      return;
+                    }
                   // === Trigger immediato quando l'utente attiva il toggle ===
                   // Se attiva ORA, chiediamo subito permesso + città (non
                   // serve aspettare il prossimo cold-start). Se rifiuta,
                   // il toggle resta visivamente ON nelle impostazioni ma
                   // la chiamata fallirà gentilmente al prossimo boot.
+                  if (!on) {
+                    const { clearCachedLocation } = await import("../lib/geolocation");
+                    clearCachedLocation();
+                  }
                   if (on) {
                     try {
                       const { fetchLocationOnce } = await import("../lib/geolocation");
@@ -7094,19 +7189,9 @@ export default function Taccuino() {
         pagingEnabled
         showsHorizontalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
-        // === PTT iOS 27 fix v70.13 (2026-11-17 Fabio) =========================
-        // ROOT CAUSE del bug "press-out spurio a 200ms":
-        // Questa ScrollView orizzontale paginata, quando riceve il minimo
-        // pan sotto il dito dell'utente, chiede il responder e cancella il
-        // touch della Pressable sotto (orb). Il Pressable risponde con
-        // onPressOut spurio.
-        //  - canCancelContentTouches=false → la ScrollView NON ruba touch
-        //    attivi dai figli, anche se poi percepisce un pan
-        //
-        // Nota: lo swipe voice↔reading continua a funzionare toccando aree
-        // esterne all'orb (title bar, sfondo, lista messaggi). Toccando
-        // direttamente l'orb il touch resta tuo → nessun pan interferisce.
-        canCancelContentTouches={false}
+        // Keep the pager available except while the iOS voice button is held.
+        scrollEnabled={!iosPttGestureActive}
+        canCancelContentTouches={!iosPttGestureActive}
         onScroll={(e) => {
           // === FIX FLASH ORB DURANTE SWIPE (richiesta utente 2026-06) ===
           // Prima viewMode si aggiornava SOLO al termine del momentum

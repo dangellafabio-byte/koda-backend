@@ -23,12 +23,27 @@
  *   3. Fine.
  */
 
-// === Backend hardcoded — Railway ==============================
-// Verificato online e responsive il 2026-07-19 (WS ready, /api ok).
-// NON toccare senza aver testato prima con:
-//   curl https://<new-url>/api/  → deve rispondere 200 con status:ok
-export const KODA_BACKEND_URL =
-  "https://koda-backend-production-4a34.up.railway.app";
+import Constants from "expo-constants";
+
+// === Backend URL — Priorità lettura (v70.22 memoria-device integration) ======
+// 1) `Constants.expoConfig.extra.EXPO_BACKEND_URL` → iniettato dal profilo EAS
+//    `testmemoria-ios` (app.config.js). Usato per build TEST isolata su backend
+//    Railway di test, senza modificare il codice sorgente.
+// 2) `extra.ollenyaMemoryReviewBackend` → legacy path review build (non più usato
+//    nell'app principale, ma preservato per compat).
+// 3) Fallback hardcoded Railway produzione.
+// Il profilo `testmemoria-ios` setta ESCLUSIVAMENTE (1), nessun fallback a prod.
+const extra = Constants.expoConfig?.extra as any;
+const envBackendUrl: string | undefined =
+  (typeof extra?.EXPO_BACKEND_URL === "string" && extra.EXPO_BACKEND_URL) ||
+  (typeof process.env.EXPO_PUBLIC_BACKEND_URL === "string" && process.env.EXPO_PUBLIC_BACKEND_URL) ||
+  undefined;
+
+export const KODA_BACKEND_URL = envBackendUrl
+  ? envBackendUrl.replace(/\/$/, "")
+  : extra?.ollenyaLocalMemoryReview === true
+  ? (extra.ollenyaMemoryReviewBackend || "http://localhost:8001")
+  : "https://koda-backend-production-4a34.up.railway.app";
 
 /**
  * Costruisce l'URL WebSocket per l'endpoint /api/voice/stream.
