@@ -10420,6 +10420,22 @@ async def api_converse(req: ConverseRequest, request: Request = None):
     if req.local_memory_context is not None:
         raise HTTPException(status_code=403, detail="Local memory unavailable on legacy transport")
     private_context = getattr(getattr(request, "state", None), "device_memory_context", None)
+    # === OLLENYA 18.2 — guardia device-only ===================================
+    # Quando il flag è ON, i client Device Intelligence devono passare
+    # dall'endpoint /api/device/respond (stateless, no mongo). /converse
+    # legacy continua a esistere solo per i client NON ancora migrati
+    # (vecchie app in circolo). Il client nuovo deve impostare
+    # X-Ollenya-Device-Only: 1: se lo fa, qui rifiutiamo invece di scrivere
+    # in memoria → nessun fallback silenzioso alla vecchia pipeline.
+    try:
+        _dev_hdr = (request.headers.get("x-ollenya-device-only") or "").strip().lower() if request else ""
+    except Exception:
+        _dev_hdr = ""
+    if _dev_hdr == "1":
+        raise HTTPException(
+            status_code=400,
+            detail="Device-only client: use /api/device/respond. /converse writes remote memory.",
+        )
     if private_context is None and not EMERGENT_LLM_KEY:
         raise HTTPException(status_code=500, detail="LLM key not configured")
     text = (req.text or "").strip()
@@ -19996,7 +20012,8 @@ try:
     async def _device_generate(*, system: str, user: str):
         """Wrapper autenticato attorno a _inworld_acompletion esistente.
         Nessuna memoria MongoDB, nessun embedding, nessun log di contenuto.
-        Ritorna dict con text + conteggi token reali dal modello."""
+        Ritorna dict con text + conteggi token REALI (usage.prompt_tokens /
+        completion_tokens restituiti dal modello)."""
         try:
             resp = await _inworld_acompletion(
                 messages=[
@@ -20006,32 +20023,57 @@ try:
                 max_tokens=600,
                 temperature=0.6,
             )
-            # _inworld_acompletion ritorna un oggetto compat OpenAI
             text = ""
             try:
                 text = resp.choices[0].message.content or ""
             except Exception:
                 text = str(resp)
+            # Usage REALI dal modello (Claude via adapter) — prompt_tokens,
+            # completion_tokens, eventualmente cache_creation/cache_read.
             usage = getattr(resp, "usage", None)
+            def _ufield(name):
+                v = getattr(usage, name, None) if usage else None
+                if v is None and isinstance(usage, dict):
+                    v = usage.get(name)
+                return int(v) if isinstance(v, (int, float)) else None
             return {
                 "text": text,
-                "input_tokens": getattr(usage, "prompt_tokens", None) if usage else None,
-                "output_tokens": getattr(usage, "completion_tokens", None) if usage else None,
+                "input_tokens": _ufield("prompt_tokens"),
+                "output_tokens": _ufield("completion_tokens"),
+                "cache_read_tokens": _ufield("cache_read_input_tokens"),
+                "cache_write_tokens": _ufield("cache_creation_input_tokens"),
+                "total_tokens": _ufield("total_tokens"),
             }
         except Exception as e:
             raise RuntimeError(f"generate failed: {e}") from e
 
-    async def _device_synthesize(*, text: str, style: str):
-        """TTS ElevenLabs (parametri supportati). Nessuna persistenza.
-        `style` del kit viene tradotto in impostazioni acustiche *sicure*
-        — ElevenLabs NON supporta 'style' come parametro diretto nel
-        turbo/flash v2.5: usiamo solo voice_settings documentati."""
+    async def _device_synthesize_for_user(*, text: str, style: str, uid: Optional[str] = None):
+        """TTS ElevenLabs. voice_id reale PER UTENTE (`_resolve_voice_id(profile)`),
+        niente più fallback improprio alla voce di ambiente.
+        Parametri espressivi: SOLO quelli supportati da flash_v2_5 (stability,
+        similarity_boost, use_speaker_boost). `style` è traduzione sicura."""
         try:
             client = _get_eleven_client()
             if client is None:
                 return None
-            # Mapping conservativo: stile → stability/similarity_boost
-            # (gli unici parametri realmente supportati dall'API attuale).
+            # Risolve voice_id per utente se abbiamo uid, altrimenti default canonico "aria"
+            voice_id = None
+            if uid:
+                try:
+                    pdoc = await db.taccuino_profile.find_one({"id": uid})
+                    if pdoc:
+                        p = Profile(**pdoc)
+                        voice_id = _resolve_voice_id(p)
+                except Exception as e:
+                    logger.warning(f"[device.synthesize] voice_id lookup failed uid={uid}: {e}")
+            if not voice_id:
+                # Failsafe deterministico: usa la risoluzione "aria" dalla tabella
+                # _resolve_voice_id invece di una voice_id random da env.
+                try:
+                    voice_id = _resolve_voice_id(Profile(email="unknown@local", koda_voice="aria"))
+                except Exception:
+                    voice_id = "21m00Tcm4TlvDq8ikWAM"  # ultimo ricorso
+
             stability = 0.55
             similarity = 0.80
             if isinstance(style, str):
@@ -20044,13 +20086,14 @@ try:
             def _run():
                 chunks = client.text_to_speech.convert(
                     text=text,
-                    voice_id=os.environ.get("ELEVENLABS_VOICE_ID", "21m00Tcm4TlvDq8ikWAM"),
+                    voice_id=voice_id,
                     model_id="eleven_flash_v2_5",
                     output_format="mp3_44100_128",
                     language_code="it",
                     voice_settings={
                         "stability": stability,
                         "similarity_boost": similarity,
+                        "use_speaker_boost": True,
                     },
                 )
                 return b"".join(chunks)
@@ -20060,16 +20103,31 @@ try:
             logger.warning(f"[device.synthesize] failed: {e}")
             return None
 
+    # Wrapper per rispettare la firma Transport del kit (text, style).
+    # Carichiamo l'uid dal request state nel router.
+    async def _device_synthesize(*, text: str, style: str):
+        uid = None
+        try:
+            # recupera uid dall'ultima request (set in auth dep)
+            from contextvars import ContextVar
+            uid = _device_current_uid.get()
+        except Exception:
+            uid = None
+        return await _device_synthesize_for_user(text=text, style=style, uid=uid)
+
     def _device_count_tokens(text: str) -> int:
-        # Stima conservativa (upper bound) — allineata al BaselineTokenizer
-        # client. Il server dovrebbe migrare a un conteggio Claude reale
-        # quando l'SDK lo esporrà, per ora upper bound bytes/3.3.
+        # Stima pre-flight (upper bound) per validate(). Il server rimanda il
+        # conteggio REALE ai client via usage. 3.3 bytes/token = overhead sicuro.
         try:
             return (len(text.encode("utf-8")) + 3) // 3
         except Exception:
             return len(text or "")
 
-    # auth_dependency: riusa il meccanismo session_token esistente.
+    # ContextVar per propagare uid dall'auth dep al synthesize senza toccare
+    # la firma Transport. Thread-safe tra richieste async concorrenti.
+    from contextvars import ContextVar
+    _device_current_uid: ContextVar[Optional[str]] = ContextVar("_device_current_uid", default=None)
+
     async def _device_auth(request: Request):
         tok = None
         try:
@@ -20088,7 +20146,10 @@ try:
         sess = await db.sessions.find_one({"session_token": tok})
         if not sess or not sess.get("email"):
             raise HTTPException(status_code=401, detail="Invalid session")
-        return sess["email"]
+        email = sess["email"]
+        uid = _email_to_uid(email) if callable(_email_to_uid) else None
+        _device_current_uid.set(uid)
+        return email
 
     _device_router = _build_device_router(
         generate=_device_generate,
@@ -20097,7 +20158,8 @@ try:
         auth_dependency=_device_auth,
     )
     api_router.include_router(_device_router)
-    logger.info("[startup] Device Intelligence router mounted (flag=OFF default)")
+    logger.info("[startup] Device Intelligence router mounted (flag=%s)",
+                os.environ.get("OLLENYA_DEVICE_ONLY_ENABLED", "0"))
 except Exception as _di_err:  # pragma: no cover
     logger.warning(f"[startup] Device Intelligence router NOT mounted: {_di_err}")
 

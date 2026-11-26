@@ -1,0 +1,9 @@
+{
+  "platforms": ["ios", "android"],
+  "ios": {
+    "modules": ["OllenyaAcousticModule"]
+  },
+  "android": {
+    "modules": ["expo.modules.ollenyaacoustic.OllenyaAcousticModule"]
+  }
+}

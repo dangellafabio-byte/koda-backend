@@ -819,11 +819,25 @@ export class VoiceClientSttSession {
       }
       if (Platform.OS === "android") {
         startOpts.volumeChangeEventOptions = { enabled: true, intervalMillis: 300 };
-        // Silence timeouts più lunghi per tolleranza pause naturali
-        // (vedi commento sopra Fix v64.1 PROBLEMA #2).
+        // === OLLENYA 18.2 (2026-11-27) — endpointing adattivo HF ===========
+        // Report Honor: 5301ms di attesa dopo fine parlato. I 4000/3000ms
+        // precedenti erano pensati per tollerare pause naturali anche in
+        // PTT, ma in HF l'utente premia reattività (il mic si riapre subito
+        // dopo la risposta Ollenya, quindi una pausa lunga = nuovo turno).
+        //
+        // Scelta:
+        //   HF (autoEndpoint=true): COMPLETE 1800ms, POSSIBLY 1400ms
+        //     → target ~1.5–2.0s fine parlato → risposta (–3500ms sull'Honor)
+        //   PTT (autoEndpoint=false): invariato (gestione a rilascio pollice)
+        //
+        // Soglie misurate su audio di prova (pause italiane naturali tra
+        // frasi 0.8–1.3s). 1800ms lascia margine per pause retoriche senza
+        // far saltare i turni. Il MINIMUM_LENGTH 500ms resta a evitare
+        // early-cut di risposte molto brevi tipo "sì"/"no".
+        const hfTuning = this.autoEndpoint;
         startOpts.androidIntentOptions = {
-          EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: 4000,
-          EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS: 3000,
+          EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: hfTuning ? 1800 : 4000,
+          EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS: hfTuning ? 1400 : 3000,
           EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS: 500,
         };
       }

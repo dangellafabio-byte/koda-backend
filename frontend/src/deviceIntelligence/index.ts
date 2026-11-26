@@ -23,6 +23,8 @@ import {deviceCounters} from './counters';
 
 export {prepare, turn, recognize, rank, analyze, deviceCounters};
 export type {LocalStore, NativeRecognizer, Packet, Tokenizer, Transport, Voice};
+export {acoustic} from './adapters/acousticNativeBridge';
+export {runOfflineSttSession} from './adapters/runSttSession';
 
 export interface DeviceIntelligence {
   readonly store: LocalStore;
