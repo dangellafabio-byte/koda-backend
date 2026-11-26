@@ -43,3 +43,4 @@ credentials/*.p12
 credentials/*.mobileprovision
 credentials/*.cer
 credentials.json
+frontend/tests/deviceIntelligence/build/
