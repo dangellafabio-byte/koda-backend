@@ -84,6 +84,16 @@ async def handle_device_ws(
 
     await ws.accept()
 
+    # OLLENYA 18.3 — firewall: imposta flag device-only per questa WS.
+    # Qualunque scrittura sulle collezioni conversazionali remote durante
+    # questa sessione viene bloccata dal firewall, anche se enforce_all=0.
+    _fw_token = None
+    try:
+        from .memory_firewall import set_request_device_only
+        _fw_token = set_request_device_only(True)
+    except Exception:
+        _fw_token = None
+
     # 2. Primo messaggio: packet device_only
     try:
         raw = await asyncio.wait_for(ws.receive_text(), timeout=15.0)
@@ -178,6 +188,13 @@ async def handle_device_ws(
         pass
     await ws.send_text(json.dumps({"type": "close", "reason": "ok"}))
     await ws.close(code=1000)
+    # Reset firewall flag per questa WS.
+    if _fw_token is not None:
+        try:
+            from .memory_firewall import reset_request_device_only
+            reset_request_device_only(_fw_token)
+        except Exception:
+            pass
 
 
 __all__ = ["handle_device_ws", "enforce_all_global"]

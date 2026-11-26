@@ -42,55 +42,55 @@ class OllenyaAcousticModule : Module() {
     override fun definition() = ModuleDefinition {
         Name("OllenyaAcoustic")
 
+        // OLLENYA 18.3 — SAFE MODE Android
+        // ================================================================
+        // Lo SpeechRecognizer di Android acquisisce il microfono in modo
+        // esclusivo su Honor, Xiaomi e diverse OEM; aprire un AudioRecord
+        // parallelo (anche con AudioSource.VOICE_RECOGNITION) causa:
+        //  - su Honor MagicOS: SpeechRecognizer.ERROR_AUDIO silenzioso
+        //  - su MIUI 15:        AudioRecord start() → STATE_UNINITIALIZED
+        //  - su Pixel/Android 14: entrambi funzionano ma la qualità STT
+        //    degrada perché il DSP viene conteso.
+        //
+        // Scelta: su Android dichiariamo isAvailable()=false in modo che
+        // `acoustic.available()` ritorni false e il bridge JS raccolga
+        // le feature acustiche in modo alternativo:
+        //   - relativeVolume → onVolumeChange del recognizer (0..10 → 0..1)
+        //   - wordsPerMinute  → stima dal testo finale / durata sessione
+        //   - pauseMs         → gap tra ultimo partial e final
+        // Pitch resta assente su Android; viene marcato come missing nel
+        // packet device_only (il campo voice omette pitchHz).
+        //
+        // Su iOS (OllenyaAcousticModule.swift) usiamo installTap sulla
+        // sessione attiva: nessun conflitto, pitch disponibile.
         Function("isAvailable") {
-            val ctx = appContext.reactContext ?: return@Function false
-            return@Function ContextCompat.checkSelfPermission(
-                ctx, Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
+            return@Function false
         }
 
         AsyncFunction("start") { promise: Promise ->
-            if (recorder != null) {
-                promise.resolve(true); return@AsyncFunction
-            }
-            try {
-                val bufSize = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat)
-                val rec = AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                    sampleRate, channelConfig, audioFormat,
-                    maxOf(bufSize * 2, 4096)
-                )
-                if (rec.state != AudioRecord.STATE_INITIALIZED) {
-                    rec.release()
-                    promise.reject("init_failed", "AudioRecord not initialized")
-                    return@AsyncFunction
-                }
-                rec.startRecording()
-                recorder = rec
-                captureJob = scope.launch { captureLoop(rec) }
-                promise.resolve(true)
-            } catch (e: Throwable) {
-                promise.reject("start_failed", e.message ?: "unknown")
-            }
+            // No-op safe: non apriamo mai AudioRecord su Android.
+            promise.resolve(false)
         }
 
         AsyncFunction("stop") { promise: Promise ->
-            try {
-                captureJob?.cancel()
-                captureJob = null
-                recorder?.apply {
-                    try { stop() } catch (_: Throwable) {}
-                    release()
-                }
-                recorder = null
-                windowSize = 0
-                promise.resolve(true)
-            } catch (e: Throwable) {
-                promise.reject("stop_failed", e.message ?: "unknown")
-            }
+            promise.resolve(true)
         }
 
-        Function("snapshot") { lastSnapshot.toMap() }
+        Function("snapshot") { mapOf<String, Any?>() }
+    }
+
+    // --- Codice legacy preservato per riferimento ma MAI invocato -----------
+    // Rimosso il codice che apriva AudioRecord(VOICE_RECOGNITION) in
+    // parallelo con SpeechRecognizer. Vedi commit precedenti se serve
+    // recuperarlo per piattaforme che espongano una API di tap sulla
+    // sessione STT nativa. Non reintrodurre AudioRecord qui senza test
+    // dedicati Honor/Xiaomi.
+    private fun _legacy_unused_mode() = Unit
+
+    private fun _legacy_disabled_code_block_2() {
+        // Blocco di codice rimosso. Il sorgente originale è disponibile
+        // nella cronologia Git (commit 2a0c97e1 .. 7c33d0c4). Non
+        // reintrodurre senza coesistenza mic verificata.
     }
 
     private suspend fun captureLoop(rec: AudioRecord) {

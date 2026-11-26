@@ -42,15 +42,21 @@ module.exports = ({config}) => {
     // prod (deciso da backendUrl.ts, immune al preview Emergent).
     //   - ollenyaNativeCandidate=true   → sblocca nativeMemoryTestPlatform()
     //   - ollenyaLocalMemoryEnabled=true → sblocca LocalMemoryProvider.enabled
+    //   - ollenyaDeviceIntelligence=true (OLLENYA 18.3) → attiva Device
+    //     Intelligence anche nella build TestFlight/Play standard. Il
+    //     client passa a /api/device/converse-ws; il backend Railway prod
+    //     accetterà i pacchetti device_only solo quando il flag server
+    //     OLLENYA_DEVICE_ONLY_ENABLED=1 sarà deployato (autorizzazione
+    //     separata dell'utente).
     // NON impostiamo ollenyaLocalMemoryReview (quello cambierebbe anche la
-    // selezione backend in backendUrl.ts → localhost) né ollenyaDevice* (che
-    // richiedono un backend di test).
+    // selezione backend in backendUrl.ts → localhost).
     return {
       ...config,
       extra: {
         ...(config.extra || {}),
         ollenyaNativeCandidate: true,
         ollenyaLocalMemoryEnabled: true,
+        ollenyaDeviceIntelligence: true,
       },
     };
   }

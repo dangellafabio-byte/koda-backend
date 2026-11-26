@@ -438,6 +438,20 @@ mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
+# === OLLENYA 18.3 — Memory firewall =========================================
+# Installa il firewall sulle collezioni conversazionali remote. Quando
+# OLLENYA_DEVICE_ONLY_ENFORCE_ALL=1 o la ContextVar device_only_request è
+# attiva (header X-Ollenya-Device-Only:1 per HTTP, set esplicito per WS
+# device-only), ogni insert/update/replace su taccuino_memories,
+# taccuino_timeline, taccuino_key_facts, taccuino_situations,
+# taccuino_situation_evidences solleva RemoteMemoryBlocked.
+try:
+    from device_intelligence.memory_firewall import install_firewall as _install_mem_firewall
+    _install_mem_firewall(db)
+except Exception as _fw_err:  # pragma: no cover
+    # Logger non ancora disponibile, print esplicito.
+    print(f"[startup] memory firewall NOT installed: {_fw_err}", flush=True)
+
 EMERGENT_LLM_KEY = os.environ.get('EMERGENT_LLM_KEY')
 
 logging.basicConfig(
@@ -1714,7 +1728,24 @@ async def user_id_middleware(request, call_next):
     può fetchare via `/api/admin/last-errors` anche crash che sfuggono
     ai try/except locali (es. Pydantic parsing pre-endpoint, response
     serialization post-endpoint, o dipendenze FastAPI).
+
+    === OLLENYA 18.3 — propagazione flag device-only per richiesta ============
+    Se la richiesta porta header `X-Ollenya-Device-Only: 1`, impostiamo il
+    ContextVar `device_only_request` così il firewall della memoria remota
+    rifiuta qualunque scrittura sulle collezioni conversazionali durante
+    quella richiesta. Il flag si resetta a fine richiesta.
     """
+    _firewall_token = None
+    try:
+        _dev_hdr = (request.headers.get("x-ollenya-device-only") or "").strip().lower()
+    except Exception:
+        _dev_hdr = ""
+    if _dev_hdr == "1":
+        try:
+            from device_intelligence.memory_firewall import set_request_device_only
+            _firewall_token = set_request_device_only(True)
+        except Exception:
+            _firewall_token = None
     session_uid = await _resolve_uid_from_session(request)
     if session_uid:
         uid = session_uid
@@ -1761,6 +1792,13 @@ async def user_id_middleware(request, call_next):
             raise
     finally:
         _current_user_id.reset(token)
+        # OLLENYA 18.3 — reset flag device-only per richiesta.
+        if _firewall_token is not None:
+            try:
+                from device_intelligence.memory_firewall import reset_request_device_only
+                reset_request_device_only(_firewall_token)
+            except Exception:
+                pass
 
 
 def _uf(extra: Optional[dict] = None) -> dict:
@@ -19771,13 +19809,36 @@ async def _converse_ws_handler(websocket: WebSocket):
 
 @app.websocket("/api/converse-ws")
 async def api_converse_ws(websocket: WebSocket):
-    """WebSocket endpoint per la fast pipeline (latenza minima)."""
+    """WebSocket endpoint per la fast pipeline (latenza minima).
+
+    === OLLENYA 18.3 — kill switch memoria remota ============================
+    Se OLLENYA_DEVICE_ONLY_ENFORCE_ALL=1 → rifiutiamo la connessione.
+    I client Device Intelligence devono usare /api/device/converse-ws.
+    """
+    try:
+        from device_intelligence.ws import enforce_all_global as _enforce_all
+        if _enforce_all():
+            try:
+                await websocket.close(code=1008, reason="legacy converse-ws disabled")
+            finally:
+                return
+    except Exception:
+        pass
     await _converse_ws_handler(websocket)
 
 
 # Backup path senza /api per setup di test diretti / locali.
 @app.websocket("/converse-ws")
 async def converse_ws_root(websocket: WebSocket):
+    try:
+        from device_intelligence.ws import enforce_all_global as _enforce_all
+        if _enforce_all():
+            try:
+                await websocket.close(code=1008, reason="legacy converse-ws disabled")
+            finally:
+                return
+    except Exception:
+        pass
     await _converse_ws_handler(websocket)
 
 
@@ -19918,7 +19979,20 @@ async def api_voice_stream(websocket: WebSocket):
 async def voice_stream_root(websocket: WebSocket):
     """Backup WS endpoint per test locali (senza prefix /api).
     Applica lo stesso auth-fix v27 dell'endpoint principale.
+
+    === OLLENYA 18.3 — kill switch memoria remota ============================
+    Se OLLENYA_DEVICE_ONLY_ENFORCE_ALL=1 → rifiutiamo (richiede migrazione
+    a /api/device/converse-ws, zero memoria remota).
     """
+    try:
+        from device_intelligence.ws import enforce_all_global as _enforce_all
+        if _enforce_all():
+            try:
+                await websocket.close(code=1008, reason="legacy voice stream disabled")
+            finally:
+                return
+    except Exception:
+        pass
     # STEP 1: query token
     uid: Optional[str] = None
     try:
@@ -20186,12 +20260,20 @@ try:
 
     async def _stream_generate(packet, uid: str):
         """Async iterator che emette delta/final per il WS device-only.
-        Oggi _inworld_acompletion non espone streaming nativo in questo bundle:
-        emettiamo final atomico ma col campo usage reale. Quando lo SDK
-        esporrà stream=True basterà sostituire il body con l'iterazione su
-        stream events. Il contratto WS è già streamato (il client può
-        riprodurre l'audio progressivo MP3 a chunk)."""
-        # Costruzione prompt SYSTEM + USER secondo device_only.respond
+
+        OLLENYA 18.3 — streaming progressivo honest:
+        `_inworld_acompletion` non espone stream token-per-token in questo
+        bundle. Per permettere comunque playback progressivo al client,
+        spezziamo il testo finale in delta per frasi (split su '. ! ?')
+        prima di emettere `final`. Il client riceve `ai_text_delta`
+        sequenziali seguiti da `ai_text_final` con usage reale.
+
+        Questo NON è vero streaming da modello (latenza prima-parola =
+        latenza ultima-parola del generate). Lo dichiariamo esplicitamente
+        nel report: la segmentazione frase-per-frase abilita il TTS a
+        partire la sintesi del primo chunk mentre il client gestisce il
+        resto, riducendo la latenza percepita per risposte lunghe.
+        """
         from device_intelligence.device_only import _build_system, _build_user
         system = _build_system(packet)
         user = _build_user(packet)
@@ -20201,6 +20283,15 @@ try:
             yield {"type": "error", "message": str(e)}
             return
         text = gen.get("text") or ""
+        # Segmentazione frase-per-frase per playback progressivo.
+        import re
+        parts = re.split(r'(?<=[.!?])\s+', text.strip())
+        acc = ""
+        for p in parts:
+            if not p:
+                continue
+            acc = (acc + " " + p).strip() if acc else p
+            yield {"type": "delta", "text": (p + " ")}
         yield {"type": "final", "text": text, "usage": gen}
 
     async def _resolve_uid_from_token(tok: str):
