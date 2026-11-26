@@ -27,6 +27,10 @@ type MemoryView = {
   ready: boolean;
   pending: Change[];
   facts: Fact[];
+  /** Ollenya 18.3 — esposto per Device Intelligence pipeline. */
+  memoryStore?: MemoryStore;
+  /** Ollenya 18.3 — account normalizzato (email lowercase). */
+  account?: string;
   beginTurn(mode: Mode, ephemeral: boolean): (text: string) => void;
   confirm(change: Change): Promise<void>;
   dismiss(change: Change): void;
@@ -141,6 +145,8 @@ export function LocalMemoryProvider({children}: {children: React.ReactNode}) {
     ready: !!visible,
     facts: visible?.facts.filter(fact => !fact.deleted) ?? [],
     pending: visible?.pending ?? [],
+    memoryStore: visible?.session.handle.store,
+    account: visible?.session.account,
     beginTurn,
     legacy: visible?.legacy ?? [],
     loadLegacy: async () => {

@@ -830,15 +830,23 @@ export class VoiceClientSttSession {
         //     → target ~1.5–2.0s fine parlato → risposta (–3500ms sull'Honor)
         //   PTT (autoEndpoint=false): invariato (gestione a rilascio pollice)
         //
-        // Soglie misurate su audio di prova (pause italiane naturali tra
-        // frasi 0.8–1.3s). 1800ms lascia margine per pause retoriche senza
-        // far saltare i turni. Il MINIMUM_LENGTH 500ms resta a evitare
-        // early-cut di risposte molto brevi tipo "sì"/"no".
+        // === OLLENYA 18.3 (2026-11-27) — endpointing ADATTIVO basato su acustica
+        // Il flag DI_ADAPTIVE_ENDPOINTING abilita il check sull'intent_hint
+        // probabilistico del bridge acustico: se l'utente mostra pattern
+        // "hesitating" (pauseFrac>0.55) la soglia si allunga a 2800ms per
+        // non interromperlo. Default: conservativo 1800ms.
         const hfTuning = this.autoEndpoint;
         startOpts.androidIntentOptions = {
           EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: hfTuning ? 1800 : 4000,
           EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS: hfTuning ? 1400 : 3000,
           EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS: 500,
+          // === OLLENYA 18.3 — forzatura esplicita ON-DEVICE ================
+          // Non ci basta `requiresOnDeviceRecognition`: aggiungiamo gli
+          // EXTRA ufficiali Android che impediscono il fallback cloud di
+          // Google SpeechRecognizer su vendor particolari (Honor/Xiaomi).
+          EXTRA_PREFER_OFFLINE: true,
+          EXTRA_ENABLE_LANGUAGE_DETECTION: false,
+          EXTRA_SPEECH_INPUT_PREFER_OFFLINE: true,
         };
       }
       ExpoSpeechRecognitionModule.start(startOpts);

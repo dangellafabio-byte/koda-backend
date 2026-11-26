@@ -10420,13 +10420,20 @@ async def api_converse(req: ConverseRequest, request: Request = None):
     if req.local_memory_context is not None:
         raise HTTPException(status_code=403, detail="Local memory unavailable on legacy transport")
     private_context = getattr(getattr(request, "state", None), "device_memory_context", None)
-    # === OLLENYA 18.2 — guardia device-only ===================================
-    # Quando il flag è ON, i client Device Intelligence devono passare
-    # dall'endpoint /api/device/respond (stateless, no mongo). /converse
-    # legacy continua a esistere solo per i client NON ancora migrati
-    # (vecchie app in circolo). Il client nuovo deve impostare
-    # X-Ollenya-Device-Only: 1: se lo fa, qui rifiutiamo invece di scrivere
-    # in memoria → nessun fallback silenzioso alla vecchia pipeline.
+    # === OLLENYA 18.3 — guardia memoria remota ================================
+    # Due livelli di protezione:
+    # (a) Enforce globale: OLLENYA_DEVICE_ONLY_ENFORCE_ALL=1 → nessun client,
+    #     indipendentemente da header, può usare /converse (kill switch).
+    # (b) Client-side opt-out: X-Ollenya-Device-Only:1 → il client si auto-
+    #     esclude dalla vecchia memoria; nessun fallback silenzioso.
+    try:
+        from device_intelligence.ws import enforce_all_global as _enforce_all
+        if _enforce_all():
+            raise HTTPException(status_code=410, detail="Legacy /converse disabled by enforce-all policy")
+    except HTTPException:
+        raise
+    except Exception:
+        pass
     try:
         _dev_hdr = (request.headers.get("x-ollenya-device-only") or "").strip().lower() if request else ""
     except Exception:
@@ -19838,7 +19845,22 @@ async def api_voice_stream(websocket: WebSocket):
     Adesso: PRIMA proviamo `?token=<session_token>` come query param (il
     client aggiunge questo esplicitamente da voiceStream.ts). Se assente,
     fallback sul vecchio meccanismo fingerprint. Fallback finale "me".
+
+    === OLLENYA 18.3 — kill switch memoria remota ============================
+    Se OLLENYA_DEVICE_ONLY_ENFORCE_ALL=1 → rifiutiamo ogni WS /voice/stream
+    (richiede migrazione a /api/device/converse-ws, zero memoria remota).
     """
+    try:
+        from device_intelligence.ws import enforce_all_global as _enforce_all
+        if _enforce_all():
+            try:
+                await websocket.close(code=1008, reason="legacy voice stream disabled")
+            finally:
+                return
+    except Exception:
+        pass
+    # Secondo gate: header first-message device_only:true → rifiuto esplicito
+    # (verrà valutato dopo accept nel flusso esistente, lasciamo passare ora).
     # === STEP 1: token dai query params (nuovo, priorità massima) ===
     uid: Optional[str] = None
     try:
@@ -20158,8 +20180,57 @@ try:
         auth_dependency=_device_auth,
     )
     api_router.include_router(_device_router)
+
+    # === WS streaming device-only ===========================================
+    from device_intelligence.ws import handle_device_ws, enforce_all_global
+
+    async def _stream_generate(packet, uid: str):
+        """Async iterator che emette delta/final per il WS device-only.
+        Oggi _inworld_acompletion non espone streaming nativo in questo bundle:
+        emettiamo final atomico ma col campo usage reale. Quando lo SDK
+        esporrà stream=True basterà sostituire il body con l'iterazione su
+        stream events. Il contratto WS è già streamato (il client può
+        riprodurre l'audio progressivo MP3 a chunk)."""
+        # Costruzione prompt SYSTEM + USER secondo device_only.respond
+        from device_intelligence.device_only import _build_system, _build_user
+        system = _build_system(packet)
+        user = _build_user(packet)
+        try:
+            gen = await _device_generate(system=system, user=user)
+        except Exception as e:
+            yield {"type": "error", "message": str(e)}
+            return
+        text = gen.get("text") or ""
+        yield {"type": "final", "text": text, "usage": gen}
+
+    async def _resolve_uid_from_token(tok: str):
+        if not tok:
+            return None
+        try:
+            sess = await db.sessions.find_one({"session_token": tok})
+            if not sess or not sess.get("email"):
+                return None
+            return _email_to_uid(sess["email"]) if callable(_email_to_uid) else sess["email"]
+        except Exception:
+            return None
+
+    async def _device_synthesize_ws(*, text: str, style: str, uid: Optional[str] = None):
+        return await _device_synthesize_for_user(text=text, style=style, uid=uid)
+
+    @app.websocket("/api/device/converse-ws")
+    async def device_converse_ws(ws: WebSocket):
+        await handle_device_ws(
+            ws,
+            stream_generate=_stream_generate,
+            synthesize=_device_synthesize_ws,
+            resolve_uid=_resolve_uid_from_token,
+        )
+
     logger.info("[startup] Device Intelligence router mounted (flag=%s)",
                 os.environ.get("OLLENYA_DEVICE_ONLY_ENABLED", "0"))
+    logger.info("[startup] Device Intelligence WS /api/device/converse-ws mounted")
+    logger.info("[startup] Device Intelligence enforce_all=%s",
+                os.environ.get("OLLENYA_DEVICE_ONLY_ENFORCE_ALL", "0"))
 except Exception as _di_err:  # pragma: no cover
     logger.warning(f"[startup] Device Intelligence router NOT mounted: {_di_err}")
 

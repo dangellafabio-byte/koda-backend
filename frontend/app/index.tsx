@@ -1,5 +1,6 @@
 import {getAuthToken as activeVoiceToken} from '../lib/authToken';
 import { useLocalMemory } from "../lib/localMemorySession";
+import { runDeviceIntelligenceTurn, isDeviceIntelligenceActive } from "../src/deviceIntelligence";
 import React, { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import {
   View,
@@ -389,7 +390,7 @@ function detectCloseSessionClientSide(text: string | null | undefined): boolean 
 
 
 export default function Taccuino() {
-  const { beginTurn: beginLocalMemoryTurn, deviceText, deviceVoice, converseOnDevice } = useLocalMemory();
+  const { beginTurn: beginLocalMemoryTurn, deviceText, deviceVoice, converseOnDevice, memoryStore: localMemoryStore, account: localMemoryAccount } = useLocalMemory();
   // === v64.14 PROFILING — conta render del root e attiva FPS monitor
   // (attivi solo con EXPO_PUBLIC_KODA_PERF_DIAG=1)
   useRenderCounter("KODA_PERF_ROOT");
@@ -3651,6 +3652,124 @@ export default function Taccuino() {
       const { voiceStreamConverse } = require("../lib/speech");
       const captureToken = activeVoiceToken();
       const localCapture = deviceVoice && !confessionalMode;
+
+      // === OLLENYA 18.3 — Switch Device Intelligence =====================
+      // Quando il flag Device Intelligence è ON e abbiamo accesso allo
+      // store SQLCipher dell'utente, usiamo la pipeline DI che:
+      //   - esegue STT locale (no audio upload)
+      //   - legge ricordi e preferenze dal SQLCipher
+      //   - compone packet con analyzeLocal + budget token
+      //   - streama testo+audio dal WS /api/device/converse-ws
+      // La UI (timeline, speech, status, mic re-open HF) resta identica
+      // perché mappiamo i callback sugli stessi effetti di voiceStream.
+      if (isDeviceIntelligenceActive() && localMemoryStore && localMemoryAccount && !confessionalMode) {
+        try {
+          console.log(`[OLLENYA_DI_18.3] activated mode=${autoEndpoint ? 'hf' : 'ptt'} account=${localMemoryAccount}`);
+          const recentTurns = timeline.slice(-8).map(e => ({
+            role: (e.role === "ai" ? "assistant" : "user") as "assistant" | "user",
+            text: e.text || "",
+            ts: e.timestamp ? new Date(e.timestamp).getTime() : undefined,
+          }));
+          let diFinalText = "";
+          let diAudioParts: string[] = [];
+          await runDeviceIntelligenceTurn({
+            mode: autoEndpoint ? 'hf' : 'ptt',
+            account: localMemoryAccount,
+            memoryStore: localMemoryStore,
+            recentTurns,
+            ephemeral: false,
+            callbacks: {
+              onSttFinal: (text) => {
+                receivedText = true;
+                // Aggiorna timeline con il trascritto reale (user bubble)
+                setTimeline(prev => prev.map(e => e.id === optimisticId
+                  ? {...e, text}
+                  : e));
+                localFinalText = text;
+              },
+              onTextDelta: (delta) => {
+                // UI progressivo: accumula delta come bubble AI incrementale
+                diFinalText += delta;
+                if (!aiEntryId) {
+                  aiEntryId = `ai-di-${Date.now()}`;
+                  const aiEntry: TimelineEntry = {
+                    id: aiEntryId,
+                    role: "ai",
+                    text: delta,
+                    timestamp: new Date().toISOString(),
+                  };
+                  setTimeline(prev => [...prev, aiEntry]);
+                } else {
+                  const currId = aiEntryId;
+                  setTimeline(prev => prev.map(e => e.id === currId
+                    ? {...e, text: (e.text || "") + delta}
+                    : e));
+                }
+              },
+              onTextFinal: (text, usage) => {
+                if (aiEntryId) {
+                  const currId = aiEntryId;
+                  setTimeline(prev => prev.map(e => e.id === currId
+                    ? {...e, text}
+                    : e));
+                }
+                console.log(`[OLLENYA_DI_18.3] text_final in=${usage.input_tokens} out=${usage.output_tokens} text_len=${text.length}`);
+              },
+              onAudioChunk: (_mime, base64) => {
+                diAudioParts.push(base64);
+              },
+              onAudioEnd: (bytes) => {
+                console.log(`[OLLENYA_DI_18.3] audio_end bytes=${bytes} chunks=${diAudioParts.length}`);
+                try {
+                  const joined = diAudioParts.join("");
+                  if (joined) {
+                    const dataUri = `data:audio/mpeg;base64,${joined}`;
+                    // Riproduzione progressiva direttamente con expo-audio,
+                    // senza ri-chiamare TTS (il MP3 è già sintetizzato server-side).
+                    (async () => {
+                      try {
+                        const {createAudioPlayer} = await import("expo-audio");
+                        const player = createAudioPlayer(dataUri, {updateInterval: 250} as any);
+                        try { (player as any).play(); } catch (e) {
+                          console.warn(`[OLLENYA_DI_18.3] player.play failed: ${e}`);
+                        }
+                      } catch (e) {
+                        console.warn(`[OLLENYA_DI_18.3] audio playback failed: ${e}`);
+                      }
+                    })();
+                  }
+                } catch (e) {
+                  console.warn(`[OLLENYA_DI_18.3] playback build failed: ${e}`);
+                }
+              },
+              onPacketReady: (_packet, meta) => {
+                console.log(`[OLLENYA_DI_18.3] packet intent=${meta.intent} memories=${meta.memories} prefs=${meta.preferencesUsed}`);
+              },
+              onSttUnavailable: (reason) => {
+                console.log(`[OLLENYA_DI_18.3] STT on-device unavailable: ${reason}`);
+                // Segnalazione visibile, NESSUN fallback cloud: segnaliamo
+                // l'errore all'utente e usciamo dal turno.
+                setError("Riconoscimento offline non disponibile. Verifica il pacchetto lingua italiano sul dispositivo.");
+              },
+              onError: (msg) => {
+                console.log(`[OLLENYA_DI_18.3] error: ${msg}`);
+                if (!localFinalText) setError(msg);
+              },
+              onClose: (reason) => {
+                console.log(`[OLLENYA_DI_18.3] closed: ${reason}`);
+              },
+            },
+          });
+          setStatus("idle");
+          return; // Skip la pipeline legacy: DI ha gestito tutto
+        } catch (diErr: any) {
+          console.warn(`[OLLENYA_DI_18.3] pipeline failed, NO silent fallback: ${diErr?.message || diErr}`);
+          setError(`Device Intelligence error: ${diErr?.message || diErr}`);
+          setStatus("idle");
+          return; // NON cadiamo sulla memoria remota
+        }
+      }
+
       const result = await voiceStreamConverse({
         localTranscriptOnly: localCapture,
         autoEndpoint,

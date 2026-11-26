@@ -28,6 +28,7 @@ module.exports = ({config}) => {
         ollenyaTestmemoria: true,
         ollenyaNativeCandidate: true,
         ollenyaLocalMemoryEnabled: true,
+        ollenyaDeviceIntelligence: true,
         EXPO_BACKEND_URL: envBackend,
       },
     };
