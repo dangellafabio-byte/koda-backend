@@ -19983,6 +19983,124 @@ try:
 except Exception as _tp_err:  # pragma: no cover
     logger.warning(f"[startup] TTS providers routes NOT registered: {_tp_err}")
 
+# === OLLENYA 18.1 — Device Intelligence (feature-flag OFF di default) =======
+# Il router viene montato SEMPRE (così il flag è controllabile a runtime),
+# ma gli endpoint rispondono 503 finché OLLENYA_DEVICE_ONLY_ENABLED!=1.
+# Il kit (KIT_README punto 7) vieta attivazioni senza migrazione verificata.
+# Gli adapter `generate`/`synthesize`/`count_tokens` sono costruiti SOPRA
+# gli adapter esistenti (_inworld_acompletion, _get_eleven_client), senza
+# toccare le pipeline WS streaming HF/PTT né /converse legacy.
+try:
+    from device_intelligence.router import build_router as _build_device_router  # noqa: E402
+
+    async def _device_generate(*, system: str, user: str):
+        """Wrapper autenticato attorno a _inworld_acompletion esistente.
+        Nessuna memoria MongoDB, nessun embedding, nessun log di contenuto.
+        Ritorna dict con text + conteggi token reali dal modello."""
+        try:
+            resp = await _inworld_acompletion(
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+                max_tokens=600,
+                temperature=0.6,
+            )
+            # _inworld_acompletion ritorna un oggetto compat OpenAI
+            text = ""
+            try:
+                text = resp.choices[0].message.content or ""
+            except Exception:
+                text = str(resp)
+            usage = getattr(resp, "usage", None)
+            return {
+                "text": text,
+                "input_tokens": getattr(usage, "prompt_tokens", None) if usage else None,
+                "output_tokens": getattr(usage, "completion_tokens", None) if usage else None,
+            }
+        except Exception as e:
+            raise RuntimeError(f"generate failed: {e}") from e
+
+    async def _device_synthesize(*, text: str, style: str):
+        """TTS ElevenLabs (parametri supportati). Nessuna persistenza.
+        `style` del kit viene tradotto in impostazioni acustiche *sicure*
+        — ElevenLabs NON supporta 'style' come parametro diretto nel
+        turbo/flash v2.5: usiamo solo voice_settings documentati."""
+        try:
+            client = _get_eleven_client()
+            if client is None:
+                return None
+            # Mapping conservativo: stile → stability/similarity_boost
+            # (gli unici parametri realmente supportati dall'API attuale).
+            stability = 0.55
+            similarity = 0.80
+            if isinstance(style, str):
+                s = style.lower()
+                if "moderato" in s:
+                    stability = 0.70
+                elif "energic" in s or "vivace" in s:
+                    stability = 0.40
+
+            def _run():
+                chunks = client.text_to_speech.convert(
+                    text=text,
+                    voice_id=os.environ.get("ELEVENLABS_VOICE_ID", "21m00Tcm4TlvDq8ikWAM"),
+                    model_id="eleven_flash_v2_5",
+                    output_format="mp3_44100_128",
+                    language_code="it",
+                    voice_settings={
+                        "stability": stability,
+                        "similarity_boost": similarity,
+                    },
+                )
+                return b"".join(chunks)
+
+            return await asyncio.to_thread(_run)
+        except Exception as e:
+            logger.warning(f"[device.synthesize] failed: {e}")
+            return None
+
+    def _device_count_tokens(text: str) -> int:
+        # Stima conservativa (upper bound) — allineata al BaselineTokenizer
+        # client. Il server dovrebbe migrare a un conteggio Claude reale
+        # quando l'SDK lo esporrà, per ora upper bound bytes/3.3.
+        try:
+            return (len(text.encode("utf-8")) + 3) // 3
+        except Exception:
+            return len(text or "")
+
+    # auth_dependency: riusa il meccanismo session_token esistente.
+    async def _device_auth(request: Request):
+        tok = None
+        try:
+            auth = request.headers.get("authorization") or request.headers.get("Authorization")
+            if auth and auth.lower().startswith("bearer "):
+                tok = auth[7:].strip()
+        except Exception:
+            pass
+        if not tok:
+            try:
+                tok = request.cookies.get("session_token")
+            except Exception:
+                tok = None
+        if not tok:
+            raise HTTPException(status_code=401, detail="Missing session token")
+        sess = await db.sessions.find_one({"session_token": tok})
+        if not sess or not sess.get("email"):
+            raise HTTPException(status_code=401, detail="Invalid session")
+        return sess["email"]
+
+    _device_router = _build_device_router(
+        generate=_device_generate,
+        synthesize=_device_synthesize,
+        count_tokens=_device_count_tokens,
+        auth_dependency=_device_auth,
+    )
+    api_router.include_router(_device_router)
+    logger.info("[startup] Device Intelligence router mounted (flag=OFF default)")
+except Exception as _di_err:  # pragma: no cover
+    logger.warning(f"[startup] Device Intelligence router NOT mounted: {_di_err}")
+
 app.include_router(api_router)
 
 # === DEMO SOUNDS (preview only) ============================================
