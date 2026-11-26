@@ -20255,6 +20255,15 @@ try:
     )
     api_router.include_router(_device_router)
 
+    # OLLENYA 18.3 — router diagnostica (/api/device/health, /self-test)
+    try:
+        from device_intelligence.diag import build_diag_router as _build_diag_router
+        _diag_router = _build_diag_router(auth_dependency=_device_auth)
+        api_router.include_router(_diag_router)
+        logger.info("[startup] Device Intelligence diag router mounted (/health, /self-test)")
+    except Exception as _dr_err:  # pragma: no cover
+        logger.warning(f"[startup] Device Intelligence diag router NOT mounted: {_dr_err}")
+
     # === WS streaming device-only ===========================================
     from device_intelligence.ws import handle_device_ws, enforce_all_global
 

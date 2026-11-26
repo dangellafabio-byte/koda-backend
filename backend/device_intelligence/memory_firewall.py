@@ -107,6 +107,12 @@ def _make_wrapper(method_name, orig, is_coroutine, protected_set):
                     "[firewall] BLOCKED %s.%s reason=%s",
                     name, method_name, reason,
                 )
+                # Diagnostica: registra nel ring buffer (zero contenuto).
+                try:
+                    from . import diag as _diag
+                    _diag.record_block(name, method_name, reason or "unknown")
+                except Exception:
+                    pass
                 exc = RemoteMemoryBlocked(
                     f"remote memory write blocked on {name}.{method_name} "
                     f"(reason={reason})"
