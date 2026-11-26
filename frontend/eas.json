@@ -110,7 +110,7 @@
       }
     },
     "testmemoria-ios": {
-      "distribution": "internal",
+      "distribution": "store",
       "channel": null,
       "autoIncrement": true,
       "credentialsSource": "local",

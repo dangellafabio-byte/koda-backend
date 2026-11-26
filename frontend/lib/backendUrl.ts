@@ -39,6 +39,15 @@ const envBackendUrl: string | undefined =
   (typeof process.env.EXPO_PUBLIC_BACKEND_URL === "string" && process.env.EXPO_PUBLIC_BACKEND_URL) ||
   undefined;
 
+// v70.22 guard: in build 'testmemoria-ios' il backend test è OBBLIGATORIO.
+// Se per qualunque motivo l'env var non è stata iniettata a build-time,
+// NON vogliamo fallback silenzioso alla produzione → errore esplicito.
+if (extra?.ollenyaTestmemoria === true && !envBackendUrl) {
+  throw new Error(
+    "[backendUrl] Build testmemoria-ios richiede EXPO_PUBLIC_BACKEND_URL. Nessun fallback a produzione consentito."
+  );
+}
+
 export const KODA_BACKEND_URL = envBackendUrl
   ? envBackendUrl.replace(/\/$/, "")
   : extra?.ollenyaLocalMemoryReview === true

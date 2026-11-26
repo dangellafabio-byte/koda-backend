@@ -4,6 +4,26 @@ module.exports = ({config}) => {
   const review = process.env.OLLENYA_LOCAL_MEMORY_APP_CANDIDATE === '1';
   const isolated = process.env.OLLENYA_ISOLATED_BUILD === '1' ||
     process.env.EAS_BUILD_PROFILE === 'memoria-device-ios';
+  // === testmemoria-ios (2026-11-26) ======================================
+  // Profilo di test TestFlight dell'app esistente (stesso bundle, stesso
+  // progetto EAS, stesse credenziali Apple). Solo differenza: backend
+  // Railway di test + OTA disabilitato esplicitamente per questo profilo.
+  // Se il profilo build è testmemoria-ios → forza updates.enabled=false,
+  // segnala a runtime che siamo in testmemoria (extra.ollenyaTestmemoria=true)
+  // così backendUrl.ts rifiuta qualsiasi fallback alla produzione.
+  if (process.env.EAS_BUILD_PROFILE === 'testmemoria-ios') {
+    const envBackend = process.env.EXPO_PUBLIC_BACKEND_URL || '';
+    if (!envBackend.startsWith('https://easygoing-nature-testmemoria.')) {
+      throw Error(
+        'testmemoria-ios: EXPO_PUBLIC_BACKEND_URL must point to easygoing-nature-testmemoria.up.railway.app'
+      );
+    }
+    return {
+      ...config,
+      updates: { ...(config.updates || {}), enabled: false },
+      extra: { ...(config.extra || {}), ollenyaTestmemoria: true, EXPO_BACKEND_URL: envBackend },
+    };
+  }
   if (isolated && !review) throw Error('Isolated build requires the full review app');
   if (!smoke && !review) return config;
   if (smoke && review) throw Error('Select one memory candidate');
