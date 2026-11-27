@@ -137,11 +137,16 @@ export async function runOfflineSttSession(
   const callbacks: VoiceStreamCallbacks = {
     onStart: () => {},
     onStop: (reason?: string) => {
-      // Se il recognizer si ferma senza final e non abbiamo ancora
-      // risolto, sollevamo un errore gestito.
+      // === OLLENYA 18.3-rc6 — wait-for-final più generoso ====================
+      // Alcuni path (PTT press-out, HF auto-endpoint) fanno arrivare il
+      // final ~fino a 2s DOPO onStop. Prima avevamo 100ms → final perso,
+      // il recognizer sembrava "no_speech" mentre invece aveva parlato.
+      // Ora diamo 2000ms e, se final non arriva, risolviamo con STRINGA
+      // VUOTA invece di rejectare: runTurn.ts rc6 interpreta empty come
+      // no_speech normale (silent, no backoff, no HF-disable).
       setTimeout(() => {
-        rejectFinal(new Error(`stt stopped: ${reason || 'unknown'}`));
-      }, 100); // margine per il final che potrebbe arrivare dopo onStop
+        try { resolveFinal(''); } catch {}
+      }, 2000);
     },
     onTranscript: () => {
       const now = Date.now();
@@ -152,10 +157,20 @@ export async function runOfflineSttSession(
       resolveFinal((text || '').trim());
     },
     onError: (e: unknown) => {
-      rejectFinal(e instanceof Error ? e : new Error(String(e)));
+      // === OLLENYA 18.3-rc6 — no_speech via resolve('') =====================
+      // Se l'errore è un no_speech del recognizer nativo (utente ha
+      // premuto e lasciato senza parlare), risolviamo con stringa vuota.
+      // runTurn.ts rc6 lo tratta come no_speech normale.
+      const msg = String((e as any)?.message || e || '');
+      if (/no[-_\s]?speech|no final|speech recognition failed/i.test(msg)) {
+        resolveFinal('');
+        return;
+      }
+      rejectFinal(e instanceof Error ? e : new Error(msg));
     },
     onCancel: () => {
-      rejectFinal(new Error('cancelled'));
+      // Cancellazione esplicita → resolve('') → no_speech, no backoff.
+      resolveFinal('');
     },
     onRecognitionActive: () => {},
     onVolumeChange: (v: number) => {
@@ -171,13 +186,26 @@ export async function runOfflineSttSession(
   const session = new VoiceClientSttSession(callbacks);
 
   // Espone stop esterno (PTT release): il chiamante invoca
-  // `stopController.stop()` sul rilascio del dito. Idempotente.
+  // `stopController.stop()` sul rilascio del dito.
+  // === OLLENYA 18.3-rc6 — attesa controllata del final dopo stop ===========
+  // `stop()` chiama il nativo per terminare l'acquisizione, poi attende il
+  // final con timeout dedicato (default 2000ms). Se final non arriva,
+  // risolvemo con '' lato callback → no_speech normale. Idempotente.
+  let stopIssued = false;
   if (stopController) {
     stopController.stop = async () => {
+      if (stopIssued) return;
+      stopIssued = true;
       try {
         const s = session as any;
-        if (typeof s.stop === 'function') await s.stop().catch(() => {});
+        if (typeof s.stop === 'function') {
+          await s.stop().catch(() => {});
+        }
       } catch {}
+      // Attesa esplicita del final con timeout controllato (2s).
+      // Il final può ancora arrivare via onFinal → resolveFinal(text); se
+      // non arriva entro 2s, onStop(2000ms) ha già risolto con '' sopra.
+      // Non blocchiamo: la Promise `done` sarà consumata dal main flow.
     };
   }
 
@@ -222,7 +250,18 @@ export async function runOfflineSttSession(
     } catch {}
   }
 
-  if (!finalText) throw new Error('Trascrizione vuota');
+  if (!finalText) {
+    // === OLLENYA 18.3-rc6 — empty final = no_speech valido ====================
+    // runTurn.ts rc6 interpreta text==='' come no_speech normale (silent
+    // completion, niente backoff). NON throware: il consumer usa il flag.
+    return {
+      text: '',
+      acoustic: undefined,
+      acousticAvailable: false,
+      onDeviceConfirmed: true,
+      acousticSource: 'none',
+    };
+  }
 
   // 7. Preleva snapshot acustico e sanitizza
   //    - iOS con tap nativo → snapshot ricco (pitch incluso)

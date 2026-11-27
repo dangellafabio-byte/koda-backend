@@ -585,14 +585,14 @@ export default function Taccuino() {
   // buildtag → l'utente pensava che la build non contenesse i fix mentre
   // in realtà erano dentro. Ora l'unica fonte di verità è QUI SOPRA.
   const OLLENYA_BUILD_SHORT_TAG = Platform.OS === "android"
-    ? "build-v70.24-di-18.3-rc5-android"
-    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.24-di-18.3-rc5-testmemoria" : "build-v70.24-di-18.3-rc5-standard");
+    ? "build-v70.24-di-18.3-rc6-android"
+    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.24-di-18.3-rc6-testmemoria" : "build-v70.24-di-18.3-rc6-standard");
   const OLLENYA_BUILD_DATE = "2026-11-27";
   useEffect(() => {
     console.log(
-      `[OLLENYA_BUILDTAG] ${OLLENYA_BUILD_SHORT_TAG} v18.3-rc5+device-intelligence+memory-firewall+sqlcipher+acoustic-safe+ptt-di+audio-continuity+diag-manual-only build=${OLLENYA_BUILD_DATE} ` +
+      `[OLLENYA_BUILDTAG] ${OLLENYA_BUILD_SHORT_TAG} v18.3-rc6+device-intelligence+memory-firewall+sqlcipher+acoustic-safe+ptt-di+audio-continuity+diag-manual-only+ptt-stable-gesture+no-speech-classification build=${OLLENYA_BUILD_DATE} ` +
         `verbose=${OLLENYA_DEBUG_VERBOSE} ` +
-        `features=DI_18_3_RC5,MEMORY_FIREWALL_CLIENT,STT_ON_DEVICE_STRICT,ACOUSTIC_IOS_INSTALLTAP,ACOUSTIC_ANDROID_DERIVED,SQLCIPHER_LOCAL_MEMORY,DEVICE_ONLY_HEADER,HF_DI_SWITCH,PTT_DI_SWITCH_FULL,AUDIO_SINGLE_PLAYER,BARGE_IN,DIAG_MANUAL_ONLY_NO_AUTORUN,HF_ERROR_BACKOFF_V18_3,ELEVENLABS_ROTATED,INWORLD_ROTATED,EMERGENT_LLM_ROTATED,MONGO_USER_ROTATED,DEEPGRAM_REMOVED${OLLENYA_DEBUG_VERBOSE ? ",BYPASS,TTS_LOOP,TTS_STOP" : ""}`
+        `features=DI_18_3_RC6,MEMORY_FIREWALL_CLIENT,STT_ON_DEVICE_STRICT,ACOUSTIC_IOS_INSTALLTAP,ACOUSTIC_ANDROID_DERIVED,SQLCIPHER_LOCAL_MEMORY,DEVICE_ONLY_HEADER,HF_DI_SWITCH,PTT_DI_SWITCH_FULL,AUDIO_SINGLE_PLAYER,BARGE_IN,DIAG_MANUAL_ONLY_NO_AUTORUN,PTT_SCROLL_NO_RERENDER,PTT_HOLD_GUARD_250MS,PTT_LONGPRESS_NEUTRALIZED,STT_WAIT_FINAL_2S,NO_SPEECH_CLASSIFIED,HF_ERROR_BACKOFF_V18_3,ELEVENLABS_ROTATED,INWORLD_ROTATED,EMERGENT_LLM_ROTATED,MONGO_USER_ROTATED,DEEPGRAM_REMOVED${OLLENYA_DEBUG_VERBOSE ? ",BYPASS,TTS_LOOP,TTS_STOP" : ""}`
     );
   }, []);
 
@@ -3886,7 +3886,16 @@ export default function Taccuino() {
               },
               onSttUnavailable: (reason) => {
                 console.log(`[OLLENYA_DI_18.3] STT on-device unavailable: ${reason}`);
-                // OLLENYA 18.3-rc2: imposta backoff 60s per evitare loop HF.
+                // === OLLENYA 18.3-rc6 — classificazione fine ===========
+                // Se è un `no_speech` passato per sbaglio qui (double-defense:
+                // runTurn.ts dovrebbe averlo già filtrato), NON applicare
+                // backoff 60s e NON disattivare HF. Mostra solo info.
+                const isNoSpeech = /no[-_\s]?speech|no final/i.test(String(reason));
+                if (isNoSpeech) {
+                  console.log(`[OLLENYA_DI_18.3] no_speech → silent, no backoff`);
+                  return;
+                }
+                // Altrimenti: riconoscimento realmente indisponibile.
                 try { (window as any)._ollenyaDiLastErrorMs = Date.now(); } catch {}
                 // Spegne HF automaticamente così l'utente non si ritrova in
                 // un ciclo infinito di tap → fallimento → tap.
@@ -3895,6 +3904,9 @@ export default function Taccuino() {
               },
               onError: (msg) => {
                 console.log(`[OLLENYA_DI_18.3] error: ${msg}`);
+                // === OLLENYA 18.3-rc6 — no backoff per no_speech ===========
+                const isNoSpeech = /no[-_\s]?speech|no final|stt stopped|cancelled/i.test(String(msg));
+                if (isNoSpeech) return;
                 try { (window as any)._ollenyaDiLastErrorMs = Date.now(); } catch {}
                 if (!localFinalText) setError(msg);
               },
@@ -3914,6 +3926,14 @@ export default function Taccuino() {
           console.warn(`[OLLENYA_DI_18.3] pipeline failed, NO silent fallback: ${diErr?.message || diErr}`);
           diInFlightRef.current = false;
           diStopControllerRef.current = null;
+          // === OLLENYA 18.3-rc6 — no backoff per no_speech ===========
+          const errMsg = String(diErr?.message || diErr);
+          const isNoSpeech = /no[-_\s]?speech|no final|stt stopped|cancelled/i.test(errMsg);
+          if (isNoSpeech) {
+            console.log(`[OLLENYA_DI_18.3] outer catch no_speech → silent, no backoff`);
+            setStatus("idle");
+            return;
+          }
           try { (window as any)._ollenyaDiLastErrorMs = Date.now(); } catch {}
           try { void setHandsFreeMode(false); } catch {}
           setError(`Device Intelligence error: ${diErr?.message || diErr}`);
@@ -5001,7 +5021,18 @@ export default function Taccuino() {
   // Guardia pttRecordingRef = true tra onPressIn e onPressOut → ci dice
   // SICURAMENTE se è stato un gesto PTT (non un tap in HF).
   const pttRecordingRef = useRef(false);
-  const [iosPttGestureActive, setIosPttGestureActive] = useState(false);
+  // === OLLENYA 18.3-rc6 (bug PTT ≤ 527ms press-out) ============================
+  // iosPttGestureActive era un `useState` che veniva flippato nel pressIn.
+  // La mutazione innescava un re-render che scendeva fino alla ScrollView
+  // orizzontale: quando `scrollEnabled` passava da true→false, iOS cancellava
+  // le touch in corso sulla content view (UIScrollView.touchesCancelled),
+  // scatenando `onResponderTerminate` sul <Pressable> dell'orb e quindi un
+  // `onPressOut` SINTETICO ~500ms dopo il press-in — pur rimanendo il dito
+  // sul display. Fix: convertito a `useRef`, nessun re-render; le prop
+  // della ScrollView diventano costanti (scrollEnabled permanentemente true,
+  // canCancelContentTouches permanentemente false, delaysContentTouches false)
+  // così la ScrollView non tenta mai di rubare la gesture al Pressable.
+  const iosPttGestureActiveRef = useRef(false);
   const localPttPressRef = useRef(0);
   const localPttStartRef = useRef<Promise<void> | null>(null);
 
@@ -5034,6 +5065,8 @@ export default function Taccuino() {
     }
     userInteractedRef.current = true;
     pttRecordingRef.current = true;
+    // OLLENYA 18.3-rc6: timestamp press-in per guard anti-cancellation.
+    pttPressInAtRef.current = Date.now();
     // === OLLENYA 18.3-rc3 — barge-in DI ========================================
     // Se è in corso riproduzione audio DI, il nuovo pressIn interrompe il
     // player (barge-in) e porta subito in 'recording'.
@@ -5048,7 +5081,7 @@ export default function Taccuino() {
       }
     } catch {}
     const localPress = (Platform.OS === "ios" || Platform.OS === "android") ? ++localPttPressRef.current : undefined;
-    if (Platform.OS === "ios") setIosPttGestureActive(true);
+    if (Platform.OS === "ios") iosPttGestureActiveRef.current = true;
     const begin = () => {
       if (localPress !== undefined) startLocalPtt(localPress);
       else {
@@ -5074,9 +5107,32 @@ export default function Taccuino() {
     }
   };
 
+  // === OLLENYA 18.3-rc6 — guard anti press-out spurio ========================
+  // Timestamp del press-in corrente (usato per scartare press-out sintetici
+  // emessi dal sistema entro una finestra minima — tipicamente conseguenze
+  // di re-render del parent, UIScrollView.touchesCancelled, o conflitti
+  // tap/longPress). Threshold conservativo: 250ms. Pressioni reali più brevi
+  // sono fisicamente plausibili ma su hold dichiarato (log utente mostra
+  // 5s) un pressOut sotto i 250ms è SEMPRE patologico.
+  const pttPressInAtRef = useRef(0);
+  // Ignora il prossimo press-out entro MIN_HOLD_MS se è spurio (finger
+  // ancora down a livello logico). L'utente ha 5s di hold reale, qualunque
+  // press-out entro 250ms è gesture cancellation, non user intent.
+  const PTT_MIN_HOLD_MS = 250;
+
   const onBigButtonPressOut = () => {
     if (!pttRecordingRef.current) return;
+    // Guard: se il press-out arriva prima di PTT_MIN_HOLD_MS, è quasi
+    // certamente una cancellation sintetica (non il dito dell'utente).
+    // Logghiamo e IGNORIAMO, mantenendo il recording attivo.
+    const heldMs = pttPressInAtRef.current ? Date.now() - pttPressInAtRef.current : Number.MAX_SAFE_INTEGER;
+    if (heldMs < PTT_MIN_HOLD_MS) {
+      console.warn(`[OLLENYA_PTT] press-out IGNORED after only ${heldMs}ms (threshold ${PTT_MIN_HOLD_MS}ms) — likely gesture cancellation, not user release`);
+      // NON resettiamo pttRecordingRef.current: la registrazione continua.
+      return;
+    }
     pttRecordingRef.current = false;
+    console.log(`[OLLENYA_PTT] press-out after ${heldMs}ms (threshold ${PTT_MIN_HOLD_MS}ms) → stopping`);
     // === OLLENYA 18.3-rc3 — DI PTT release =====================================
     // Se è in corso un turno Device Intelligence, segnala lo stop al
     // recognizer locale. Il turno DI gestisce da solo la dispatch del
@@ -5085,7 +5141,7 @@ export default function Taccuino() {
     const diCtrl = diStopControllerRef.current;
     if (diInFlightRef.current && diCtrl) {
       console.log(`[OLLENYA_PTT_DI] press-out → stopController.stop()`);
-      if (Platform.OS === "ios") setIosPttGestureActive(false);
+      if (Platform.OS === "ios") iosPttGestureActiveRef.current = false;
       localPttPressRef.current += 1;
       void diCtrl.stop().catch((e) => {
         console.warn(`[OLLENYA_PTT_DI] stopController.stop failed: ${e}`);
@@ -5093,7 +5149,7 @@ export default function Taccuino() {
       return;
     }
     if (Platform.OS === "ios" || Platform.OS === "android") {
-      if (Platform.OS === "ios") setIosPttGestureActive(false);
+      if (Platform.OS === "ios") iosPttGestureActiveRef.current = false;
       localPttPressRef.current += 1;
       // During permission or recorder startup there is nothing to send.
       if (!recRef.current || statusRef.current !== "recording") return;
@@ -7517,9 +7573,27 @@ export default function Taccuino() {
         pagingEnabled
         showsHorizontalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
-        // Keep the pager available except while the iOS voice button is held.
-        scrollEnabled={!iosPttGestureActive}
-        canCancelContentTouches={!iosPttGestureActive}
+        // === OLLENYA 18.3-rc6 — fix PTT press-out prematuro ======================
+        // Prima: `scrollEnabled={!iosPttGestureActive}` +
+        // `canCancelContentTouches={!iosPttGestureActive}` toggled on press-in.
+        // Il toggle causava un re-render che su iOS cancellava le touch
+        // in corso del Pressable (UIScrollView.touchesCancelled) scatenando
+        // onResponderTerminate → onPressOut sintetico ~500ms dopo press-in,
+        // anche col dito ancora premuto. Fix: valori costanti.
+        //
+        // canCancelContentTouches={false}: la ScrollView NON ruba mai la
+        //   gesture ai figli (Pressable orb). Il PTT può durare quanto il
+        //   dito rimane premuto.
+        // delaysContentTouches={false}: elimina il 100ms di delay nativo
+        //   iOS tra touch-down e inoltro ai figli. Il recognizer parte
+        //   100ms prima e non c'è nessuna race fra il delay e il
+        //   dispatcher di gesture.
+        // scrollEnabled: permanentemente true. La pagina si scorre toccando
+        //   l'area vuota AROUND l'orb (lo swipe orizzontale viene captato
+        //   dalla ScrollView solo se la touch non inizia sul Pressable).
+        scrollEnabled={true}
+        canCancelContentTouches={false}
+        delaysContentTouches={false}
         onScroll={(e) => {
           // === FIX FLASH ORB DURANTE SWIPE (richiesta utente 2026-06) ===
           // Prima viewMode si aggiornava SOLO al termine del momentum
@@ -7610,15 +7684,21 @@ export default function Taccuino() {
                     if (!handsFreeRef.current) return;
                     onBigButton();
                   }}
-                  onLongPress={() => {
+                  onLongPress={handsFreeRef.current ? () => {
                     if (isFreeGate()) {
                       showPremiumTeaser();
                       return;
                     }
-                    if (!handsFreeRef.current) return;
                     onBigButtonLongPress();
-                  }}
-                  delayLongPress={500}
+                  } : undefined}
+                  // === OLLENYA 18.3-rc6 — delayLongPress neutralizzato in PTT ===
+                  // In PTT mode non abbiamo bisogno di long-press detection: il
+                  // gesto è un hold continuo fino al rilascio. `delayLongPress`
+                  // molto alto (999999ms) evita che Pressability interferisca
+                  // con lo state di press attivo (in RN alcune combinazioni di
+                  // onLongPress + delayLongPress fanno emettere un pressOut
+                  // spurio sul fire del long-press).
+                  delayLongPress={handsFreeRef.current ? 500 : 999999}
                   // === HARD STOP 2026-06-26: orb sempre tappabile ===
                   // Prima: disabled durante transcribing/thinking, ma l'utente
                   // ha chiesto esplicitamente di poter interrompere TUTTO in

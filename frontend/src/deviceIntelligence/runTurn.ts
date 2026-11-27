@@ -67,8 +67,28 @@ export async function runDeviceIntelligenceTurn(args: DIRunArgs): Promise<void> 
       sttResult = await runOfflineSttSession(args.mode, args.stopController);
     } catch (e: any) {
       const msg = String(e?.message || e);
+      // === OLLENYA 18.3-rc6 — classificazione errori STT =====================
+      // `no_speech` è una condizione NORMALE (utente ha premuto senza
+      // parlare, oppure recognizer ha terminato senza final). NON è
+      // indisponibilità del modulo e NON deve innescare il backoff
+      // 60s né disabilitare HF. Il turno termina senza risposta.
+      const isNoSpeech = /no[-_\s]?speech|no final|stt stopped|cancelled/i.test(msg);
+      if (isNoSpeech) {
+        args.callbacks.onSttFinal?.('', undefined);
+        args.callbacks.onClose?.(`no_speech: ${msg}`);
+        return;
+      }
       args.callbacks.onSttUnavailable?.(msg);
       args.callbacks.onError?.(msg);
+      return;
+    }
+    // === OLLENYA 18.3-rc6 — final vuoto post-stop = no_speech valido ========
+    // runOfflineSttSession può tornare `text===''` quando lo stopController
+    // chiude il recognizer prima che arrivi final (press-out molto veloce).
+    // Trattiamo come no_speech normale: niente turn verso il server.
+    if (!sttResult.text || !sttResult.text.trim()) {
+      args.callbacks.onSttFinal?.('', sttResult.acoustic);
+      args.callbacks.onClose?.('no_speech: empty final');
       return;
     }
   }
