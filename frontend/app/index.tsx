@@ -528,14 +528,14 @@ export default function Taccuino() {
   // buildtag → l'utente pensava che la build non contenesse i fix mentre
   // in realtà erano dentro. Ora l'unica fonte di verità è QUI SOPRA.
   const OLLENYA_BUILD_SHORT_TAG = Platform.OS === "android"
-    ? "build-v70.22-android-ptt-playback"
-    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.22-testmemoria-ios" : "build-v70.20-hands-free-swipe");
-  const OLLENYA_BUILD_DATE = "2026-11-18";
+    ? "build-v70.24-di-18.3-rc-android"
+    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.24-di-18.3-rc-testmemoria" : "build-v70.24-di-18.3-rc-standard");
+  const OLLENYA_BUILD_DATE = "2026-11-27";
   useEffect(() => {
     console.log(
-      `[OLLENYA_BUILDTAG] ${OLLENYA_BUILD_SHORT_TAG} v64.3-voice-change-diag+railway-hardcoded+diag-card+ws-piggyback build=${OLLENYA_BUILD_DATE} ` +
+      `[OLLENYA_BUILDTAG] ${OLLENYA_BUILD_SHORT_TAG} v18.3-rc+device-intelligence+memory-firewall+sqlcipher+acoustic-safe build=${OLLENYA_BUILD_DATE} ` +
         `verbose=${OLLENYA_DEBUG_VERBOSE} ` +
-        `features=ANOMALY,STATUS,APPSTATE_GUARD,TAP_STOP_SERVER_WAIT,TAP_STOP_EARLY_REF,LONGPRESS_KILLSWITCH,MANUAL_AUDIO_OUTPUT_BUTTON_2STATE,STT_MODE_DEFAULT_V54,LATENCY_FIX_NO_SETACTIVE_TOGGLE,SPEAKER_OVERRIDE_REAPPLY_V55,BG_AUDIO_IOS,WHISPER1_FALLBACK,ANTI_HALLUCINATION_V3,PROFILE_DATETIME_COERCION_V57,SYNTHETIC_DONE_V57,AUTH_REFRESH_NO_WIPE_V57,PREVIEW_URL_V57,RAILWAY_URL_HARDCODED_V60,BANDPASS_300_3400HZ_V60,VOICECHAT_MODE_V56,KODA_GET_AUDIO_STATE_V63_3,PLUGIN_LOUD_FAIL_V63_4,ABORT_PRE_RECOGNITION_V63_5_FIX_A,MIC_ACTIVATION_GATE_V63_5_FIX_B,GPS_CACHE_FIRST_V63_7,TTS_AUDIOFOCUS_CYCLE_V63_8_FIX_C1,PRE_STT_AUDIOFOCUS_CYCLE_V63_9_FIX_C2,BREATH_REENABLED_V64_0,TAP_TO_RESET_UNIFIED_V64_0,ANDROID_MIC_WATCHDOG_V64_0,ANDROID_STT_PRE_ABORT_V64_0,KEEP_AWAKE_STABLE_SESSION_V64_0,NEONBORDER_SLOW_ANDROID_V64_1,ANDROID_CONTINUOUS_NO_BEEP_V64_1,ANDROID_SILENCE_TIMEOUT_LONGER_V64_1,ANDROID_NOSPEECH_GRACEFUL_V64_1,PREVIEW_AUDIO_FOCUS_REACQUIRE_V64_1,INTRO_VOICE_PREVIEW_FOCUS_V64_1,LASCIA_ANDARE_ORB_ALWAYS_RECORDING_V64_2,VOICE_ID_KODA_VOICE_SYNC_V64_2,DISCLAIMER_OVERLAY_V64_5,SCREEN_DIMMER_V2_FIX_V64_6,NOSPEECH_BACKOFF_V64_7,NEONBORDER_STATIC_V64_10,NEONBORDER_NO_ELEVATION_V64_11,NEONBORDER_DYNAMIC_RADIUS_V64_11,DIAGNOSTICS_SAFEAREA_XIAOMI_V64_12,NEONBORDER_INSTANT_COLOR_SYNC_V64_13,BUBBLE_MEMO_V64_14,PERF_DIAG_V64_14,SCROLLPEEK_REF_FIX_V64_15,RADIALGLOW_OFF_ANDROID_V64_16,RADIALGLOW_NO_PULSE_V64_17${OLLENYA_DEBUG_VERBOSE ? ",BYPASS,TTS_LOOP,TTS_STOP" : ""}`
+        `features=DI_18_3,MEMORY_FIREWALL_CLIENT,STT_ON_DEVICE_STRICT,ACOUSTIC_IOS_INSTALLTAP,ACOUSTIC_ANDROID_DERIVED,SQLCIPHER_LOCAL_MEMORY,DEVICE_ONLY_HEADER,HF_DI_SWITCH,PTT_DI_SWITCH,HF_ERROR_BACKOFF_V18_3,ELEVENLABS_ROTATED,INWORLD_ROTATED,EMERGENT_LLM_ROTATED,MONGO_USER_ROTATED,DEEPGRAM_REMOVED${OLLENYA_DEBUG_VERBOSE ? ",BYPASS,TTS_LOOP,TTS_STOP" : ""}`
     );
   }, []);
 
@@ -2815,6 +2815,17 @@ export default function Taccuino() {
     // Aggiungiamo log per OGNI guardia che blocca: al prossimo test
     // sappiamo subito quale flag sta impedendo il restart su Android.
     // Prefisso unico KODA_HF_GUARD così è facilmente filtrabile nel diag.
+    //
+    // === OLLENYA 18.3-rc2 — DI error backoff =================================
+    // Se la pipeline DI è fallita di recente (es. supportsOnDeviceRecognition
+    // false, pacchetto lingua mancante), NON ri-tentare per 60s. Evita loop
+    // di tentativi a 1Hz che hanno flooded i log del TestFlight precedente.
+    // L'errore visibile all'utente è gestito nel ramo DI in startTalkStreaming.
+    const _di_last_err_ms = (window as any)._ollenyaDiLastErrorMs || 0;
+    if (_di_last_err_ms > 0 && (Date.now() - _di_last_err_ms) < 60000) {
+      if (status === "idle") console.log(`[OLLENYA_HF_GUARD] blocked: di_backoff ${((60000 - (Date.now() - _di_last_err_ms))/1000).toFixed(1)}s remaining`);
+      return;
+    }
     if (!handsFree) {
       if (status === "idle") console.log("[OLLENYA_HF_GUARD] blocked: handsFree=false");
       return;
@@ -3747,12 +3758,16 @@ export default function Taccuino() {
               },
               onSttUnavailable: (reason) => {
                 console.log(`[OLLENYA_DI_18.3] STT on-device unavailable: ${reason}`);
-                // Segnalazione visibile, NESSUN fallback cloud: segnaliamo
-                // l'errore all'utente e usciamo dal turno.
-                setError("Riconoscimento offline non disponibile. Verifica il pacchetto lingua italiano sul dispositivo.");
+                // OLLENYA 18.3-rc2: imposta backoff 60s per evitare loop HF.
+                try { (window as any)._ollenyaDiLastErrorMs = Date.now(); } catch {}
+                // Spegne HF automaticamente così l'utente non si ritrova in
+                // un ciclo infinito di tap → fallimento → tap.
+                try { setHandsFree(false); } catch {}
+                setError("Riconoscimento offline non disponibile. Scarica il pacchetto lingua italiano: Impostazioni → Siri → Lingua → Italiano. Poi riprova tra 60 secondi.");
               },
               onError: (msg) => {
                 console.log(`[OLLENYA_DI_18.3] error: ${msg}`);
+                try { (window as any)._ollenyaDiLastErrorMs = Date.now(); } catch {}
                 if (!localFinalText) setError(msg);
               },
               onClose: (reason) => {
@@ -3764,6 +3779,8 @@ export default function Taccuino() {
           return; // Skip la pipeline legacy: DI ha gestito tutto
         } catch (diErr: any) {
           console.warn(`[OLLENYA_DI_18.3] pipeline failed, NO silent fallback: ${diErr?.message || diErr}`);
+          try { (window as any)._ollenyaDiLastErrorMs = Date.now(); } catch {}
+          try { setHandsFree(false); } catch {}
           setError(`Device Intelligence error: ${diErr?.message || diErr}`);
           setStatus("idle");
           return; // NON cadiamo sulla memoria remota

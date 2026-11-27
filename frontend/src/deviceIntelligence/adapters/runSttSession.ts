@@ -31,22 +31,40 @@ export interface SttResult {
  * restituisce il final + eventuali feature acustiche.
  */
 export async function runOfflineSttSession(mode: RunSttMode): Promise<SttResult> {
-  // 1. Capability check SENZA fallback cloud
+  // 1. Capability check SENZA fallback cloud.
+  //    OLLENYA 18.3-rc2: `supportsOnDeviceRecognition()` NON accetta
+  //    argomenti (è una property boolean su iOS, no-op Android).
+  //    Passare {locale:...} causava regressione sul TestFlight
+  //    v70.24 (fallimento in 1-3ms su iPhone 13 Pro con italiano
+  //    scaricato). Corretto: chiamata senza argomenti, come fa il
+  //    percorso legacy voiceClientStt.ts:249 che funziona.
   let onDeviceSupported = false;
+  let capabilityDetail = 'module-missing';
   try {
     const mod = await import('expo-speech-recognition');
-    const fn = (mod as any)?.ExpoSpeechRecognitionModule?.supportsOnDeviceRecognition;
+    const sr = (mod as any)?.ExpoSpeechRecognitionModule;
+    const fn = sr?.supportsOnDeviceRecognition;
     if (typeof fn === 'function') {
-      const res = fn({locale: 'it-IT'});
+      const res = fn.call(sr);
       onDeviceSupported = typeof res === 'boolean'
         ? res
         : !!(await (res as Promise<boolean>));
+      capabilityDetail = `function-returned=${onDeviceSupported}`;
+    } else if (typeof fn === 'boolean') {
+      onDeviceSupported = fn;
+      capabilityDetail = `property=${fn}`;
+    } else {
+      capabilityDetail = `api-shape=${typeof fn}`;
     }
-  } catch {
+  } catch (e: any) {
     onDeviceSupported = false;
+    capabilityDetail = `throw=${e?.message || e}`;
   }
   if (!onDeviceSupported) {
-    throw new Error('Riconoscimento offline non disponibile su questo dispositivo');
+    throw new Error(
+      `Riconoscimento offline non disponibile su questo dispositivo (${capabilityDetail}). ` +
+      `Scarica il pacchetto lingua italiano: Impostazioni → Siri → Lingua → Italiano.`,
+    );
   }
 
   // 2. Avvia tap acustico (fire-and-forget; stato tracciato)
