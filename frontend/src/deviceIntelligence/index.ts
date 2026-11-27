@@ -17,6 +17,8 @@ export {readUserPreferences, recallImproved} from './userPreferencesStore';
 export type {UserPreferencesSnapshot} from './userPreferencesStore';
 export {runDeviceIntelligenceTurn} from './runTurn';
 export type {DIRunArgs} from './runTurn';
+export {runDeviceIntelligenceDiagnostics} from './diagnostics';
+export type {DiagReport, DiagCheck} from './diagnostics';
 
 // Flag runtime per abilitare il path DI nell'UI principale.
 export function isDeviceIntelligenceActive(): boolean {

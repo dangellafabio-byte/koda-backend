@@ -23,7 +23,7 @@ import {prepare, type Packet, type Voice} from './core';
 import {createBaselineTokenizer} from './adapters/baselineTokenizer';
 import {createSqlcipherLocalStore} from './adapters/sqlcipherLocalStore';
 import {openDeviceStream, type DeviceStreamCallbacks} from './adapters/deviceStreamClient';
-import {runOfflineSttSession, type RunSttMode, type SttResult} from './adapters/runSttSession';
+import {runOfflineSttSession, type RunSttMode, type SttResult, type SttStopController} from './adapters/runSttSession';
 import {analyzeLocal, type ConversationTurn} from './localIntelligence';
 import {readUserPreferences, recallImproved} from './userPreferencesStore';
 import {deviceCounters} from './counters';
@@ -36,6 +36,12 @@ export interface DIRunArgs {
   ephemeral?: boolean;
   /** Se true usa questo testo invece di avviare STT (es. input digitato). */
   textOverride?: string;
+  /**
+   * Handle per stop esterno: necessario in PTT per segnalare il
+   * rilascio del dito. Il turno popola `stopController.stop` con un
+   * riferimento alla sessione STT viva.
+   */
+  stopController?: SttStopController;
   callbacks: DeviceStreamCallbacks & {
     onSttFinal?: (text: string, acoustic?: any) => void;
     onPacketReady?: (packet: Packet, meta: {memories: number; preferencesUsed: boolean; intent: string}) => void;
@@ -58,7 +64,7 @@ export async function runDeviceIntelligenceTurn(args: DIRunArgs): Promise<void> 
     };
   } else {
     try {
-      sttResult = await runOfflineSttSession(args.mode);
+      sttResult = await runOfflineSttSession(args.mode, args.stopController);
     } catch (e: any) {
       const msg = String(e?.message || e);
       args.callbacks.onSttUnavailable?.(msg);
@@ -146,6 +152,19 @@ export async function runDeviceIntelligenceTurn(args: DIRunArgs): Promise<void> 
           output_tokens: usage.output_tokens,
           latency_ms: latency,
         });
+        try {
+          const snap = deviceCounters.snapshot();
+          const lat = deviceCounters.latencyStats();
+          // Linea diagnostica unica per turno: dimostra audio_upload=0,
+          // memory_writes=0 su 100% dei turni DI e riporta token + latenza.
+          console.log(
+            `[OLLENYA_DI_METRICS] turn=${snap.turns} ` +
+            `in_tok=${usage.input_tokens || 0} out_tok=${usage.output_tokens || 0} ` +
+            `latency_ms=${latency} audio_upload_bytes=${snap.audio_upload_bytes} ` +
+            `memory_writes=${snap.memory_writes} memory_reads=${snap.memory_reads} ` +
+            `p50=${lat.p50_ms} p95=${lat.p95_ms}`
+          );
+        } catch {}
         args.callbacks.onTextFinal?.(text, usage);
       },
       onAudioChunk: args.callbacks.onAudioChunk,

@@ -1,6 +1,6 @@
 import {getAuthToken as activeVoiceToken} from '../lib/authToken';
 import { useLocalMemory } from "../lib/localMemorySession";
-import { runDeviceIntelligenceTurn, isDeviceIntelligenceActive } from "../src/deviceIntelligence";
+import { runDeviceIntelligenceTurn, isDeviceIntelligenceActive, runDeviceIntelligenceDiagnostics } from "../src/deviceIntelligence";
 import React, { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import {
   View,
@@ -397,6 +397,25 @@ export default function Taccuino() {
   useEffect(() => {
     startFpsMonitor();
   }, []);
+  // === OLLENYA 18.3-rc3 — Device Intelligence diagnostics ==================
+  // Al primo mount, se DI è attiva e non web, esegue un self-test deterministico
+  // dei moduli nativi (SR on-device, acoustic, SQLCipher cipher_version, memoria
+  // locale W/R/persistenza). Output in console con prefisso [OLLENYA_DIAG].
+  // Idempotente: lo eseguiamo una volta per app lifecycle.
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    if (!isDeviceIntelligenceActive()) return;
+    if ((global as any).__ollenyaDiagRan) return;
+    (global as any).__ollenyaDiagRan = true;
+    (async () => {
+      try {
+        const report = await runDeviceIntelligenceDiagnostics();
+        console.log(`[OLLENYA_DIAG_SUMMARY] native_stt_on_device=${report.summary.nativeRecognitionReady} acoustic=${report.summary.acousticReady} sqlcipher=${report.summary.sqlcipherReady} local_memory=${report.summary.localMemoryReady} pass=${report.summary.pass} fail=${report.summary.fail}`);
+      } catch (e: any) {
+        console.warn(`[OLLENYA_DIAG] run failed: ${e?.message || e}`);
+      }
+    })();
+  }, []);
   const insets = useSafeAreaInsets();
   const { theme, themeName, setThemeName, setHours, dayStart, nightStart } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
@@ -528,14 +547,14 @@ export default function Taccuino() {
   // buildtag → l'utente pensava che la build non contenesse i fix mentre
   // in realtà erano dentro. Ora l'unica fonte di verità è QUI SOPRA.
   const OLLENYA_BUILD_SHORT_TAG = Platform.OS === "android"
-    ? "build-v70.24-di-18.3-rc-android"
-    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.24-di-18.3-rc-testmemoria" : "build-v70.24-di-18.3-rc-standard");
+    ? "build-v70.24-di-18.3-rc3-android"
+    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.24-di-18.3-rc3-testmemoria" : "build-v70.24-di-18.3-rc3-standard");
   const OLLENYA_BUILD_DATE = "2026-11-27";
   useEffect(() => {
     console.log(
-      `[OLLENYA_BUILDTAG] ${OLLENYA_BUILD_SHORT_TAG} v18.3-rc+device-intelligence+memory-firewall+sqlcipher+acoustic-safe build=${OLLENYA_BUILD_DATE} ` +
+      `[OLLENYA_BUILDTAG] ${OLLENYA_BUILD_SHORT_TAG} v18.3-rc3+device-intelligence+memory-firewall+sqlcipher+acoustic-safe+ptt-di+audio-continuity+native-diag build=${OLLENYA_BUILD_DATE} ` +
         `verbose=${OLLENYA_DEBUG_VERBOSE} ` +
-        `features=DI_18_3,MEMORY_FIREWALL_CLIENT,STT_ON_DEVICE_STRICT,ACOUSTIC_IOS_INSTALLTAP,ACOUSTIC_ANDROID_DERIVED,SQLCIPHER_LOCAL_MEMORY,DEVICE_ONLY_HEADER,HF_DI_SWITCH,PTT_DI_SWITCH,HF_ERROR_BACKOFF_V18_3,ELEVENLABS_ROTATED,INWORLD_ROTATED,EMERGENT_LLM_ROTATED,MONGO_USER_ROTATED,DEEPGRAM_REMOVED${OLLENYA_DEBUG_VERBOSE ? ",BYPASS,TTS_LOOP,TTS_STOP" : ""}`
+        `features=DI_18_3_RC3,MEMORY_FIREWALL_CLIENT,STT_ON_DEVICE_STRICT,ACOUSTIC_IOS_INSTALLTAP,ACOUSTIC_ANDROID_DERIVED,SQLCIPHER_LOCAL_MEMORY,DEVICE_ONLY_HEADER,HF_DI_SWITCH,PTT_DI_SWITCH_FULL,AUDIO_SINGLE_PLAYER,BARGE_IN,NATIVE_DIAG_BOOT,HF_ERROR_BACKOFF_V18_3,ELEVENLABS_ROTATED,INWORLD_ROTATED,EMERGENT_LLM_ROTATED,MONGO_USER_ROTATED,DEEPGRAM_REMOVED${OLLENYA_DEBUG_VERBOSE ? ",BYPASS,TTS_LOOP,TTS_STOP" : ""}`
     );
   }, []);
 
@@ -3676,6 +3695,17 @@ export default function Taccuino() {
       if (isDeviceIntelligenceActive() && localMemoryStore && localMemoryAccount && !confessionalMode) {
         try {
           console.log(`[OLLENYA_DI_18.3] activated mode=${autoEndpoint ? 'hf' : 'ptt'} account=${localMemoryAccount}`);
+          diInFlightRef.current = true;
+          // Kill any previous DI audio player to prevent overlap/dupe.
+          try {
+            const prev = diAudioPlayerRef.current;
+            if (prev) {
+              try { prev.pause?.(); } catch {}
+              try { prev.remove?.(); } catch {}
+              try { prev.release?.(); } catch {}
+            }
+          } catch {}
+          diAudioPlayerRef.current = null;
           const recentTurns = timeline.slice(-8).map(e => ({
             role: (e.role === "ai" ? "assistant" : "user") as "assistant" | "user",
             text: e.text || "",
@@ -3683,12 +3713,17 @@ export default function Taccuino() {
           }));
           let diFinalText = "";
           let diAudioParts: string[] = [];
+          let diAudioEnded = false;
+          // Stop controller per PTT release.
+          const stopController = { stop: async () => {} };
+          diStopControllerRef.current = stopController;
           await runDeviceIntelligenceTurn({
             mode: autoEndpoint ? 'hf' : 'ptt',
             account: localMemoryAccount,
             memoryStore: localMemoryStore,
             recentTurns,
             ephemeral: false,
+            stopController,
             callbacks: {
               onSttFinal: (text) => {
                 receivedText = true;
@@ -3731,26 +3766,81 @@ export default function Taccuino() {
               },
               onAudioEnd: (bytes) => {
                 console.log(`[OLLENYA_DI_18.3] audio_end bytes=${bytes} chunks=${diAudioParts.length}`);
+                diAudioEnded = true;
                 try {
                   const joined = diAudioParts.join("");
                   if (joined) {
                     const dataUri = `data:audio/mpeg;base64,${joined}`;
-                    // Riproduzione progressiva direttamente con expo-audio,
-                    // senza ri-chiamare TTS (il MP3 è già sintetizzato server-side).
+                    // === OLLENYA 18.3-rc3 — continuità audio DI ===============
+                    // UN SOLO player per turno. Nessun polling, nessun chunk
+                    // playback progressivo (il server invia il MP3 completo).
+                    // Status 'speaking' durante la riproduzione → 'idle' al
+                    // termine. Il player è tenuto in ref per permettere
+                    // barge-in immediato (stop() su nuovo pressIn).
                     (async () => {
                       try {
-                        const {createAudioPlayer} = await import("expo-audio");
-                        const player = createAudioPlayer(dataUri, {updateInterval: 250} as any);
-                        try { (player as any).play(); } catch (e) {
+                        // Stop any prior player (defense in depth).
+                        try {
+                          const prev = diAudioPlayerRef.current;
+                          if (prev) {
+                            try { prev.pause?.(); } catch {}
+                            try { prev.remove?.(); } catch {}
+                            try { prev.release?.(); } catch {}
+                          }
+                        } catch {}
+                        const {createAudioPlayer, setAudioModeAsync} = await import("expo-audio");
+                        // Configure audio session for playback (iOS: switch
+                        // from record→playback explicitly to avoid the
+                        // "silent speaker" bug after a PTT session).
+                        try {
+                          await setAudioModeAsync({
+                            allowsRecording: false,
+                            playsInSilentMode: true,
+                            interruptionMode: "duckOthers",
+                            shouldPlayInBackground: false,
+                            shouldRouteThroughEarpiece: false,
+                          });
+                        } catch {}
+                        const player: any = createAudioPlayer(dataUri, {updateInterval: 250} as any);
+                        diAudioPlayerRef.current = player;
+                        setStatus("speaking");
+                        // Listen for end-of-playback (API varies by expo-audio version).
+                        const markIdle = () => {
+                          try {
+                            if (diAudioPlayerRef.current === player) {
+                              try { player.remove?.(); } catch {}
+                              try { player.release?.(); } catch {}
+                              diAudioPlayerRef.current = null;
+                            }
+                          } catch {}
+                          setStatus("idle");
+                        };
+                        try {
+                          player.addListener?.('playbackStatusUpdate', (s: any) => {
+                            if (s?.didJustFinish || (s?.isLoaded === true && s?.isPlaying === false && s?.currentTime > 0 && s?.duration && Math.abs((s.duration || 0) - (s.currentTime || 0)) < 0.25)) {
+                              markIdle();
+                            }
+                          });
+                        } catch {}
+                        try { player.play(); } catch (e) {
                           console.warn(`[OLLENYA_DI_18.3] player.play failed: ${e}`);
+                          markIdle();
                         }
+                        // Safety net: if no playbackStatusUpdate fires, flip idle after duration + 500ms.
+                        setTimeout(() => {
+                          if (diAudioPlayerRef.current === player) markIdle();
+                        }, Math.max(4000, Math.min(60000, (bytes / 16000) * 1000 + 1500)));
                       } catch (e) {
                         console.warn(`[OLLENYA_DI_18.3] audio playback failed: ${e}`);
+                        setStatus("idle");
                       }
                     })();
+                  } else {
+                    setStatus("idle");
                   }
                 } catch (e) {
                   console.warn(`[OLLENYA_DI_18.3] playback build failed: ${e}`);
+                  setStatus("idle");
                 }
               },
               onPacketReady: (_packet, meta) => {
@@ -3762,7 +3852,7 @@ export default function Taccuino() {
                 try { (window as any)._ollenyaDiLastErrorMs = Date.now(); } catch {}
                 // Spegne HF automaticamente così l'utente non si ritrova in
                 // un ciclo infinito di tap → fallimento → tap.
-                try { setHandsFree(false); } catch {}
+                try { void setHandsFreeMode(false); } catch {}
                 setError("Riconoscimento offline non disponibile. Scarica il pacchetto lingua italiano: Impostazioni → Siri → Lingua → Italiano. Poi riprova tra 60 secondi.");
               },
               onError: (msg) => {
@@ -3775,12 +3865,19 @@ export default function Taccuino() {
               },
             },
           });
-          setStatus("idle");
+          diInFlightRef.current = false;
+          diStopControllerRef.current = null;
+          // Non forziamo 'idle' qui: il player audio DI mantiene lo stato
+          // 'speaking' fino a fine riproduzione. Se non c'è audio (es.
+          // errore TTS silenzioso), setStatus('idle') è già stato chiamato
+          // nei rami di errore/no-audio sopra.
           return; // Skip la pipeline legacy: DI ha gestito tutto
         } catch (diErr: any) {
           console.warn(`[OLLENYA_DI_18.3] pipeline failed, NO silent fallback: ${diErr?.message || diErr}`);
+          diInFlightRef.current = false;
+          diStopControllerRef.current = null;
           try { (window as any)._ollenyaDiLastErrorMs = Date.now(); } catch {}
-          try { setHandsFree(false); } catch {}
+          try { void setHandsFreeMode(false); } catch {}
           setError(`Device Intelligence error: ${diErr?.message || diErr}`);
           setStatus("idle");
           return; // NON cadiamo sulla memoria remota
@@ -4209,6 +4306,24 @@ export default function Taccuino() {
     // se il fallback hardcoded sta funzionando. Se vedi questa riga col
     // valore true significa che il nuovo bundle è arrivato sul device.
     console.log(`[OLLENYA_FLAG] useVoiceStream=${useVoiceStream} (env="${process.env.EXPO_PUBLIC_USE_WS_VOICE_STREAM ?? "<missing>"}", platform=${Platform.OS})`);
+    // === OLLENYA 18.3-rc3 (2026-11-27) — PTT su DI =====================
+    // Prima, se `localPress !== undefined` (gesto PTT press-hold su
+    // iOS/Android), il codice saltava `startTalkStreaming` e cadeva sul
+    // path legacy che uploadava 40KB di audio originale a
+    // /transcribe-inworld. Ora, se la Device Intelligence è attiva e la
+    // memoria locale è pronta, inoltriamo SEMPRE al path DI — sia PTT
+    // che HF. Il rilascio PTT (press-out) invoca diStopControllerRef per
+    // fermare il recognizer e dispatchare il final.
+    const diEligible =
+      isDeviceIntelligenceActive() &&
+      !!localMemoryStore &&
+      !!localMemoryAccount &&
+      !confessionalMode &&
+      Platform.OS !== "web";
+    if (diEligible) {
+      console.log(`[OLLENYA_PTT_DI] routing to DI (mode=${localPress !== undefined ? 'ptt' : 'hf'}, press=${localPress ?? 'n/a'})`);
+      return startTalkStreaming();
+    }
     // Use the original device recorder for iPhone push-to-talk. Only upload
     // after release, so opening the voice socket cannot delay capture.
     if (useVoiceStream && Platform.OS !== "web" && localPress === undefined) {
@@ -4825,6 +4940,17 @@ export default function Taccuino() {
 
   // === PUSH-TO-TALK HANDLERS (v67.11 Fabio 2026-06-24) ========================
   // Richiesta esplicita utente: quando "Mani libere" è DISATTIVATO, il tasto
+  //
+  // === OLLENYA 18.3-rc3 — stop controller DI PTT =============================
+  // Il DI PTT ha bisogno di uno "stop esterno" invocato sul rilascio del
+  // dito. runDeviceIntelligenceTurn popola l'oggetto passato con il
+  // riferimento alla sessione STT viva; onBigButtonPressOut invoca .stop().
+  const diStopControllerRef = useRef<{ stop: () => Promise<void> } | null>(null);
+  // Player audio DI attivo: tenuto in ref per potere stoppare in caso di
+  // interruzione utente (barge-in, cambio turno).
+  const diAudioPlayerRef = useRef<any>(null);
+  // Flag "turno DI in corso" per bloccare routing legacy e per debug.
+  const diInFlightRef = useRef(false);
   // orb deve funzionare come walkie-talkie:
   //   • TIENI PREMUTO per registrare
   //   • RILASCIA per terminare e inviare
@@ -4870,6 +4996,19 @@ export default function Taccuino() {
     }
     userInteractedRef.current = true;
     pttRecordingRef.current = true;
+    // === OLLENYA 18.3-rc3 — barge-in DI ========================================
+    // Se è in corso riproduzione audio DI, il nuovo pressIn interrompe il
+    // player (barge-in) e porta subito in 'recording'.
+    try {
+      const player = diAudioPlayerRef.current;
+      if (player) {
+        try { player.pause?.(); } catch {}
+        try { player.remove?.(); } catch {}
+        try { player.release?.(); } catch {}
+        diAudioPlayerRef.current = null;
+        console.log(`[OLLENYA_PTT_DI] barge-in: DI audio player stopped`);
+      }
+    } catch {}
     const localPress = (Platform.OS === "ios" || Platform.OS === "android") ? ++localPttPressRef.current : undefined;
     if (Platform.OS === "ios") setIosPttGestureActive(true);
     const begin = () => {
@@ -4900,6 +5039,21 @@ export default function Taccuino() {
   const onBigButtonPressOut = () => {
     if (!pttRecordingRef.current) return;
     pttRecordingRef.current = false;
+    // === OLLENYA 18.3-rc3 — DI PTT release =====================================
+    // Se è in corso un turno Device Intelligence, segnala lo stop al
+    // recognizer locale. Il turno DI gestisce da solo la dispatch del
+    // final (via VoiceClientSttSession.stop) e il resto del flusso.
+    // Nessun upload audio: il DI non ha mai aperto un recorder esterno.
+    const diCtrl = diStopControllerRef.current;
+    if (diInFlightRef.current && diCtrl) {
+      console.log(`[OLLENYA_PTT_DI] press-out → stopController.stop()`);
+      if (Platform.OS === "ios") setIosPttGestureActive(false);
+      localPttPressRef.current += 1;
+      void diCtrl.stop().catch((e) => {
+        console.warn(`[OLLENYA_PTT_DI] stopController.stop failed: ${e}`);
+      });
+      return;
+    }
     if (Platform.OS === "ios" || Platform.OS === "android") {
       if (Platform.OS === "ios") setIosPttGestureActive(false);
       localPttPressRef.current += 1;

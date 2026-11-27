@@ -27,10 +27,28 @@ export interface SttResult {
 }
 
 /**
+ * Handle for external stop (PTT release). Il chiamante setta questo
+ * oggetto prima di `runOfflineSttSession`; la funzione sovrascrive
+ * `stop()` con il riferimento alla sessione viva. Chiamando
+ * `controller.stop()` dal press-release del PTT, il recognizer
+ * dispatcha il final corrente (iOS PTT turn) in modo deterministico.
+ */
+export interface SttStopController {
+  stop: () => Promise<void>;
+}
+
+/**
  * Esegue una sessione STT puramente locale (nessun upload audio) e
  * restituisce il final + eventuali feature acustiche.
+ *
+ * @param mode   'ptt' (no auto-endpoint, stop esterno) | 'hf' (auto)
+ * @param stopController  opzionale: ricevitore di `stop()` bindato alla
+ *                        sessione viva (PTT).
  */
-export async function runOfflineSttSession(mode: RunSttMode): Promise<SttResult> {
+export async function runOfflineSttSession(
+  mode: RunSttMode,
+  stopController?: SttStopController,
+): Promise<SttResult> {
   // 1. Capability check SENZA fallback cloud.
   //    OLLENYA 18.3-rc2: `supportsOnDeviceRecognition()` NON accetta
   //    argomenti (è una property boolean su iOS, no-op Android).
@@ -130,6 +148,17 @@ export async function runOfflineSttSession(mode: RunSttMode): Promise<SttResult>
   } as any;
 
   const session = new VoiceClientSttSession(callbacks);
+
+  // Espone stop esterno (PTT release): il chiamante invoca
+  // `stopController.stop()` sul rilascio del dito. Idempotente.
+  if (stopController) {
+    stopController.stop = async () => {
+      try {
+        const s = session as any;
+        if (typeof s.stop === 'function') await s.stop().catch(() => {});
+      } catch {}
+    };
+  }
 
   // 4. Avvia la sessione in modalità appropriata (HF auto-endpoint vs PTT)
   const autoEndpoint = mode === 'hf';
