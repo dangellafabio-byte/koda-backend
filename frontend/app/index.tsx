@@ -397,58 +397,62 @@ export default function Taccuino() {
   useEffect(() => {
     startFpsMonitor();
   }, []);
-  // === OLLENYA 18.3-rc4 — Device Intelligence diagnostics (LAZY, DEFERRED) =
-  // Al primo mount, se DI è attiva e non web, esegue un self-test deterministico
-  // dei moduli nativi. Il self-test gira DOPO il primo paint, con 3 s di
-  // delay, dynamic import dell'intero modulo diagnostics, triplice try/catch
-  // e InteractionManager per non competere col primo render. Nulla di questo
-  // codice tocca il boot path dell'app: se la diagnostica crashasse (es.
-  // SQLCipher non linkato nel binario), il suo errore non può chiudere
-  // l'app. Causa di rc3 crash su TestFlight: import statico di
-  // runDeviceIntelligenceDiagnostics faceva collassare il graph di Metro al
-  // primo load, prima ancora che React potesse montare.
+  // === OLLENYA 18.3-rc5 — Device Intelligence diagnostics (NO AUTO-RUN) ====
+  // In rc3 un `useEffect` chiamava `runDeviceIntelligenceDiagnostics()` al
+  // mount. L'RCA del deployer agent (c650911f7938) ha dimostrato che quel
+  // self-test invoca chiamate NATIVE (OllenyaAcoustic.start → AVAudioEngine
+  // installTap; SQLCipher PRAGMA key/cipher_version; openEncryptedMemory).
+  // Un abort a livello nativo (NSException AVAudioSession, assert SQLCipher)
+  // termina il processo SENZA passare per JS: il try/catch della useEffect
+  // NON può intercettarlo. In rc4 avevo "fissato" lagando l'import di 3s
+  // con InteractionManager, ma il deployer ha correttamente osservato che
+  // spostare il WHEN non risolve: l'app painterebbe e poi crasherebbe
+  // comunque dopo 3s.
+  //
+  // Correzione strutturale rc5:
+  // 1) RIMOSSO completamente l'auto-run al mount.
+  // 2) Il self-test resta accessibile come funzione globale
+  //    `globalThis.ollenyaRunDiag()` — solo per invocazione manuale in dev.
+  //    In production NON viene mai chiamato automaticamente.
+  // 3) Device Intelligence rimane completamente attiva (HF, PTT→DI,
+  //    memoria locale, firewall remoto, continuità audio): nulla di
+  //    queste funzionalità richiede il self-test al mount; sono esercitate
+  //    on-demand quando l'utente parla o scrive.
+  //
+  // Protezione effettiva per il futuro: il self-test, quando invocato,
+  // dovrà avere ogni singola chiamata nativa isolata in un worker/task
+  // con timeout — o, meglio, richiedere permessi microfono/speech PRIMA
+  // di chiamare acoustic.start(), e verificare il linkage SQLCipher
+  // leggendo un marker build-time invece che eseguire una query cifrata.
+  // Questo lavoro NON blocca la prossima build: ora il self-test è off
+  // di default e non può crashare nessun utente.
   useEffect(() => {
     if (Platform.OS === 'web') return;
-    if ((global as any).__ollenyaDiagRan) return;
-    let cancelled = false;
-    const schedule = () => {
-      if (cancelled) return;
-      (async () => {
+    // Espone un trigger manuale per dev (console, dev menu, long-press
+    // debug). NON lo chiamiamo noi: solo l'utente/dev lo invoca.
+    try {
+      (globalThis as any).ollenyaRunDiag = async () => {
         try {
-          if ((global as any).__ollenyaDiagRan) return;
-          (global as any).__ollenyaDiagRan = true;
-          if (!isDeviceIntelligenceActive()) return;
           const mod: any = await import("../src/deviceIntelligence/diagnostics").catch(() => null);
           const fn = mod?.runDeviceIntelligenceDiagnostics;
-          if (typeof fn !== 'function') return;
+          if (typeof fn !== 'function') {
+            console.warn('[OLLENYA_DIAG] impl not available');
+            return null;
+          }
           const report = await fn();
-          try {
-            console.log(
-              `[OLLENYA_DIAG_SUMMARY] native_stt_on_device=${report?.summary?.nativeRecognitionReady} ` +
-              `acoustic=${report?.summary?.acousticReady} sqlcipher=${report?.summary?.sqlcipherReady} ` +
-              `local_memory=${report?.summary?.localMemoryReady} ` +
-              `pass=${report?.summary?.pass} fail=${report?.summary?.fail}`
-            );
-          } catch {}
+          console.log(
+            `[OLLENYA_DIAG_SUMMARY] native_stt_on_device=${report?.summary?.nativeRecognitionReady} ` +
+            `acoustic=${report?.summary?.acousticReady} sqlcipher=${report?.summary?.sqlcipherReady} ` +
+            `local_memory=${report?.summary?.localMemoryReady} ` +
+            `pass=${report?.summary?.pass} fail=${report?.summary?.fail}`
+          );
+          return report;
         } catch (e: any) {
-          try { console.warn(`[OLLENYA_DIAG] deferred run failed: ${e?.message || e}`); } catch {}
+          console.warn(`[OLLENYA_DIAG] manual run failed: ${e?.message || e}`);
+          return null;
         }
-      })();
-    };
-    // 3 secondi dopo il primo paint; InteractionManager assicura che il
-    // primo render sia già completato prima del dynamic import.
-    const t = setTimeout(() => {
-      try {
-        const { InteractionManager } = require("react-native");
-        InteractionManager.runAfterInteractions(schedule);
-      } catch {
-        schedule();
-      }
-    }, 3000);
-    return () => {
-      cancelled = true;
-      try { clearTimeout(t); } catch {}
-    };
+      };
+    } catch {}
   }, []);
   const insets = useSafeAreaInsets();
   const { theme, themeName, setThemeName, setHours, dayStart, nightStart } = useTheme();
@@ -581,14 +585,14 @@ export default function Taccuino() {
   // buildtag → l'utente pensava che la build non contenesse i fix mentre
   // in realtà erano dentro. Ora l'unica fonte di verità è QUI SOPRA.
   const OLLENYA_BUILD_SHORT_TAG = Platform.OS === "android"
-    ? "build-v70.24-di-18.3-rc4-android"
-    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.24-di-18.3-rc4-testmemoria" : "build-v70.24-di-18.3-rc4-standard");
+    ? "build-v70.24-di-18.3-rc5-android"
+    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.24-di-18.3-rc5-testmemoria" : "build-v70.24-di-18.3-rc5-standard");
   const OLLENYA_BUILD_DATE = "2026-11-27";
   useEffect(() => {
     console.log(
-      `[OLLENYA_BUILDTAG] ${OLLENYA_BUILD_SHORT_TAG} v18.3-rc4+device-intelligence+memory-firewall+sqlcipher+acoustic-safe+ptt-di+audio-continuity+native-diag-deferred build=${OLLENYA_BUILD_DATE} ` +
+      `[OLLENYA_BUILDTAG] ${OLLENYA_BUILD_SHORT_TAG} v18.3-rc5+device-intelligence+memory-firewall+sqlcipher+acoustic-safe+ptt-di+audio-continuity+diag-manual-only build=${OLLENYA_BUILD_DATE} ` +
         `verbose=${OLLENYA_DEBUG_VERBOSE} ` +
-        `features=DI_18_3_RC4,MEMORY_FIREWALL_CLIENT,STT_ON_DEVICE_STRICT,ACOUSTIC_IOS_INSTALLTAP,ACOUSTIC_ANDROID_DERIVED,SQLCIPHER_LOCAL_MEMORY,DEVICE_ONLY_HEADER,HF_DI_SWITCH,PTT_DI_SWITCH_FULL,AUDIO_SINGLE_PLAYER,BARGE_IN,DIAG_DEFERRED_BULLETPROOF,HF_ERROR_BACKOFF_V18_3,ELEVENLABS_ROTATED,INWORLD_ROTATED,EMERGENT_LLM_ROTATED,MONGO_USER_ROTATED,DEEPGRAM_REMOVED${OLLENYA_DEBUG_VERBOSE ? ",BYPASS,TTS_LOOP,TTS_STOP" : ""}`
+        `features=DI_18_3_RC5,MEMORY_FIREWALL_CLIENT,STT_ON_DEVICE_STRICT,ACOUSTIC_IOS_INSTALLTAP,ACOUSTIC_ANDROID_DERIVED,SQLCIPHER_LOCAL_MEMORY,DEVICE_ONLY_HEADER,HF_DI_SWITCH,PTT_DI_SWITCH_FULL,AUDIO_SINGLE_PLAYER,BARGE_IN,DIAG_MANUAL_ONLY_NO_AUTORUN,HF_ERROR_BACKOFF_V18_3,ELEVENLABS_ROTATED,INWORLD_ROTATED,EMERGENT_LLM_ROTATED,MONGO_USER_ROTATED,DEEPGRAM_REMOVED${OLLENYA_DEBUG_VERBOSE ? ",BYPASS,TTS_LOOP,TTS_STOP" : ""}`
     );
   }, []);
 
