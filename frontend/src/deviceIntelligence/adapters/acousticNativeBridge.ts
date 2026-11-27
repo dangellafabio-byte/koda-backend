@@ -29,6 +29,15 @@ interface AcousticModule {
   start(): Promise<boolean>;
   stop(): Promise<boolean>;
   snapshot(): AcousticSnapshot | Record<string, never>;
+  /**
+   * Flag esterno per co-abitazione con SFSpeechRecognizer.
+   * iOS: quando true, `start()` ritorna false (no installTap) perché
+   * SFSpeechRecognizer possiede già il bus 0 dell'inputNode. Il
+   * consumer continua a calcolare i derived features dai callback STT
+   * lato JS (volume/timing in runSttSession.ts).
+   * Android: no-op.
+   */
+  setExpectSttOwnsInput?(value: boolean): boolean;
 }
 
 const nativeMod =
@@ -40,6 +49,21 @@ export const acoustic = {
   available(): boolean {
     try {
       return !!nativeMod && nativeMod.isAvailable();
+    } catch {
+      return false;
+    }
+  },
+  /**
+   * Segnala al modulo nativo che l'input microfono è già posseduto
+   * da SFSpeechRecognizer (iOS) / SpeechRecognizer (Android).
+   * MUST essere chiamato PRIMA di `start()` quando il consumer è il
+   * flusso STT. Previene qualunque NSException da installTap
+   * concorrente su iOS.
+   */
+  setExpectSttOwnsInput(value: boolean): boolean {
+    if (!nativeMod || typeof nativeMod.setExpectSttOwnsInput !== 'function') return false;
+    try {
+      return !!nativeMod.setExpectSttOwnsInput(value);
     } catch {
       return false;
     }

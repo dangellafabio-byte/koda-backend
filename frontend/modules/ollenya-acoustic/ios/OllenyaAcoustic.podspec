@@ -11,4 +11,5 @@ Pod::Spec.new do |s|
   s.dependency 'ExpoModulesCore'
   s.swift_version  = '5.9'
   s.source_files   = '**/*.{h,m,swift}'
+  s.public_header_files = '**/*.h'
 end

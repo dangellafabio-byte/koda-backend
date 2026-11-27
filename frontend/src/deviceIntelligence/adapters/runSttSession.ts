@@ -85,8 +85,29 @@ export async function runOfflineSttSession(
     );
   }
 
-  // 2. Avvia tap acustico (fire-and-forget; stato tracciato)
-  const acousticAvailable = acoustic.available();
+  // 2. Gate STT-owns-input + avvio tap acustico
+  // ------------------------------------------------------------------
+  // Su iOS SFSpeechRecognizer apre il proprio AVAudioEngine e installa
+  // un tap sul bus 0 dell'inputNode: installare un secondo tap dal
+  // nostro modulo nativo acoustic sulla stessa hardware input scatena
+  // una NSException non catturabile in Swift (CreateRecordingTap →
+  // InstallTapOnNode → installTapOnBus → NSException) che è stata la
+  // causa del crash iOS build 10332.
+  //
+  // Policy rc5:
+  //   - iOS → segnaliamo expectSttOwnsInput=true. Il modulo nativo
+  //           NON apre alcun engine. Le feature acustiche sono
+  //           calcolate solo dai callback del recognizer (volume +
+  //           timing). acousticAvailable=false ma acousticSource
+  //           ='derived'.
+  //   - Android → il recognizer Android ha ownership diversa e in
+  //           storico non crashava; manteniamo start() opzionale,
+  //           ma col nuovo guard di permesso lato Swift il rischio
+  //           è comunque nullo (il codice Android resta immutato).
+  if (Platform.OS === 'ios') {
+    try { acoustic.setExpectSttOwnsInput(true); } catch {}
+  }
+  const acousticAvailable = Platform.OS === 'ios' ? false : acoustic.available();
   let acousticStarted = false;
   if (acousticAvailable) {
     acousticStarted = await acoustic.start().catch(() => false);
