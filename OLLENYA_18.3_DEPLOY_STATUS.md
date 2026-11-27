@@ -10,8 +10,14 @@
 - **Servizio:** `koda-backend` nel progetto `cozy-sparkle` (project id `7d7d5a43-b3dc-4b8d-8316-20f83e062890`).
 - **Metodo:** `railway up --service koda-backend --ci --detach` con project token scoped (nessuna credenziale user-level, nessun push GitHub necessario).
 - **Nuovo deployment id:** `026cd0d4-2488-4ca5-857d-183ac3ad02e6` — **SUCCESS in 60 s** (BUILDING → DEPLOYING → SUCCESS).
+- **Redeploy post-rotazione MongoDB:** eseguito 2026-11-27 ~08:14 UTC — SUCCESS in 48 s. Processo ora usa `ollenya_backend_v2` come utente DB.
 - **Deployment precedente (rollback target):** `b297b63f-f3ee-4eca-b3c7-f3a2207edc5c` del 2026-11-25 — Railway lo conserva pronto per redeploy one-click.
 - **Repo GitHub:** NON è stato toccato. Il repo `dangellafabio-byte/koda-backend` resta al commit `97dbf4db` (pubblico come prima, il codice che Railway sta eseguendo adesso è quello uploadato via CLI, non quello su GitHub).
+
+### Credenziali ruotate
+- ✅ `KODA_ADMIN_TOKEN` — ruotato autonomamente, redeploy applicato. Il vecchio valore esposto nei log è revocato lato processo.
+- ✅ `MONGO_URL` — nuovo utente `ollenya_backend_v2` con password fornita dall'utente via secrets card. Vecchio `koda_admin` non più utilizzato dal backend produzione. Vecchia password (esposta nei log precedenti) revocabile lato Atlas quando preferisci.
+- ⏳ `DEEPGRAM_API_KEY`, `ELEVENLABS_API_KEY`, `EMERGENT_LLM_KEY`, `INWORLD_API_KEY` — rotazione saltata in questa sessione; valgono ancora, ma vanno ruotate quando potrai accedere alle dashboard dei rispettivi provider.
 
 ### Env vars impostate su Railway
 Confermate in produzione (via `railway variables --json` con filtro):
@@ -56,7 +62,7 @@ Durante `railway variables --service koda-backend` CLI ha stampato in chiaro, in
 
 ### Stato codice frontend pronto al build
 - Commit: `38b2bb64` (local main head)
-- `app.json`: `name="Ollenya"`, `slug="lamico-fraterno"`, `version="1.0.153"` (bumped), `ios.bundleIdentifier="com.dangella.ollenya"`, `android.package="com.dangella.ollenya"`, `owner="fabiod.labor"`.
+- `app.json`: `name="Ollenya"`, `slug="lamico-fraterno"`, `version="1.0.330"` (dopo 1.0.329 pubblicata), `ios.bundleIdentifier="com.dangella.ollenya"`, `android.package="com.dangella.ollenya"`, `owner="fabiod.labor"`.
 - `expo.extra.eas.projectId`: `92cf0b6f-ee99-4fbe-8562-10cfc8a786de` (invariato).
 - `app.config.js` ramo standard: `ollenyaDeviceIntelligence=true`, `ollenyaNativeCandidate=true`, `ollenyaLocalMemoryEnabled=true`.
 - EAS profile `production` ha `autoIncrement=true` (buildNumber/versionCode).
