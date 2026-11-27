@@ -27,7 +27,7 @@ export interface DiagReport {
   };
 }
 
-export async function runDeviceIntelligenceDiagnostics(): Promise<DiagReport> {
+export async function runNativeDiagnostics(): Promise<DiagReport> {
   const checks: DiagCheck[] = [
     {name: 'platform', ok: false, detail: 'web platform (native DI not applicable)'},
   ];

@@ -277,12 +277,12 @@ async function checkSqlcipherAndMemory(): Promise<DiagCheck[]> {
   return out;
 }
 
-export async function runDeviceIntelligenceDiagnostics(): Promise<DiagReport> {
+export async function runNativeDiagnostics(): Promise<DiagReport> {
   const checks: DiagCheck[] = [];
   const [sr, ac, sqlMem] = await Promise.all([
-    checkSpeechRecognition(),
-    checkAcoustic(),
-    checkSqlcipherAndMemory(),
+    checkSpeechRecognition().catch((e) => [{name: 'sr.module', ok: false, detail: `outer throw: ${e?.message || e}`}] as DiagCheck[]),
+    checkAcoustic().catch((e) => [{name: 'acoustic.isAvailable', ok: false, detail: `outer throw: ${e?.message || e}`}] as DiagCheck[]),
+    checkSqlcipherAndMemory().catch((e) => [{name: 'sqlcipher.cipher_version', ok: false, detail: `outer throw: ${e?.message || e}`}] as DiagCheck[]),
   ]);
   checks.push(...sr, ...ac, ...sqlMem);
   const summary = {

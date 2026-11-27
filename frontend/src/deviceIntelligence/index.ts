@@ -17,7 +17,10 @@ export {readUserPreferences, recallImproved} from './userPreferencesStore';
 export type {UserPreferencesSnapshot} from './userPreferencesStore';
 export {runDeviceIntelligenceTurn} from './runTurn';
 export type {DIRunArgs} from './runTurn';
-export {runDeviceIntelligenceDiagnostics} from './diagnostics';
+// NB (rc4): `runDeviceIntelligenceDiagnostics` NON è ri-esportato dal
+// barrel: va importato lazy con `await import('./diagnostics')` per
+// tenere la diagnostica completamente fuori dal boot path dell'app.
+// Solo i type sono esportati per chi ne ha bisogno a compile-time.
 export type {DiagReport, DiagCheck} from './diagnostics';
 
 // Flag runtime per abilitare il path DI nell'UI principale.
