@@ -136,14 +136,13 @@ export async function runOfflineSttSession(
   // solo finalText/error/cancel e ignorando il resto (status/volume/partial).
   const callbacks: VoiceStreamCallbacks = {
     onStart: () => {},
-    onStop: (reason?: string) => {
-      // === OLLENYA 18.3-rc6 — wait-for-final più generoso ====================
+    onStop: () => {
+      // === OLLENYA 18.3-rc7 — wait-for-final controllato =====================
       // Alcuni path (PTT press-out, HF auto-endpoint) fanno arrivare il
-      // final ~fino a 2s DOPO onStop. Prima avevamo 100ms → final perso,
-      // il recognizer sembrava "no_speech" mentre invece aveva parlato.
-      // Ora diamo 2000ms e, se final non arriva, risolviamo con STRINGA
-      // VUOTA invece di rejectare: runTurn.ts rc6 interpreta empty come
-      // no_speech normale (silent, no backoff, no HF-disable).
+      // final ~fino a 2s DOPO onStop. Diamo 2000ms e, se final non arriva,
+      // risolviamo con STRINGA VUOTA invece di rejectare: runTurn.ts
+      // interpreta empty come no_speech normale (silent, no backoff,
+      // no HF-disable).
       setTimeout(() => {
         try { resolveFinal(''); } catch {}
       }, 2000);
@@ -153,16 +152,39 @@ export async function runOfflineSttSession(
       if (!tFirstPartial) tFirstPartial = now;
       tLastPartial = now;
     },
+    // === OLLENYA 18.3-rc7 — path primario del final locale ===================
+    // La session invoca `onFinal(text, conf, durMs)` da
+    // `dispatchFinalAndReleaseFocus` (voiceClientStt.ts:947) SOLO quando
+    // `localTranscriptOnly=true` evita l'apertura della WS Deepgram
+    // legacy (voiceClientStt.ts:1067-1070). Questo è il trascritto che
+    // il DI usa; nessun upload audio, nessun invio testo al backend
+    // legacy — il backend DI riceve il testo tramite il WS Device
+    // Intelligence /api/device/converse-ws nel passo successivo del turno.
     onFinal: (text: string) => {
       resolveFinal((text || '').trim());
     },
+    // === OLLENYA 18.3-rc7 — path per silenzio / rilascio senza voce =========
+    // Con `localTranscriptOnly=true`, quando non c'è trascritto oppure
+    // lo stop arriva prima che il recognizer abbia emesso un final, la
+    // session chiude via `onDone` (voiceClientStt.ts:1069) oppure via
+    // `onError("no_speech")` (voiceClientStt.ts:1064, 1151). Entrambi
+    // devono risolvere con '' (no_speech normale).
+    onDone: () => {
+      try { resolveFinal(''); } catch {}
+    },
     onError: (e: unknown) => {
-      // === OLLENYA 18.3-rc6 — no_speech via resolve('') =====================
-      // Se l'errore è un no_speech del recognizer nativo (utente ha
-      // premuto e lasciato senza parlare), risolviamo con stringa vuota.
-      // runTurn.ts rc6 lo tratta come no_speech normale.
+      // === OLLENYA 18.3-rc7 — classificazione estesa ==========================
+      // Trattiamo come "no_speech normale" (resolve '') sia gli errori del
+      // recognizer nativo (no-speech, no final, speech recognition failed),
+      // sia i codici forgiati da `start()` quando riceve il flag
+      // `stopRequested=true` prima di completare l'inizializzazione:
+      //   - "voice_stream_start_cancelled" → press-out durante
+      //     permesso/audio-mode/Fix C2 (rilascio in init).
+      //   - "stt stopped" / "cancelled" → stop esplicito.
+      // Ogni altro errore (permission, module missing, lang pack) viene
+      // propagato come indisponibilità e innesca il backoff HF.
       const msg = String((e as any)?.message || e || '');
-      if (/no[-_\s]?speech|no final|speech recognition failed/i.test(msg)) {
+      if (/no[-_\s]?speech|no final|speech recognition failed|voice_stream_start_cancelled|stt stopped|cancelled/i.test(msg)) {
         resolveFinal('');
         return;
       }
@@ -184,49 +206,89 @@ export async function runOfflineSttSession(
   } as any;
 
   const session = new VoiceClientSttSession(callbacks);
+  const autoEndpoint = mode === 'hf';
 
-  // Espone stop esterno (PTT release): il chiamante invoca
-  // `stopController.stop()` sul rilascio del dito.
-  // === OLLENYA 18.3-rc6 — attesa controllata del final dopo stop ===========
-  // `stop()` chiama il nativo per terminare l'acquisizione, poi attende il
-  // final con timeout dedicato (default 2000ms). Se final non arriva,
-  // risolvemo con '' lato callback → no_speech normale. Idempotente.
+  // === OLLENYA 18.3-rc7 — stopController cablato PRIMA di session.start() ====
+  // Il press-out può arrivare DURANTE `session.start()` (permesso + audio-mode
+  // + Fix C2 Android richiedono ~50-300ms). In RC6 lo stopController veniva
+  // esposto dopo la costruzione ma `start()` non era interrompibile → il
+  // recognizer partiva comunque dopo il rilascio, lasciando il mic aperto.
+  //
+  // Fix rc7: la stop esterna:
+  //   1. marca `(session as any).stopRequested = true` immediatamente, così
+  //      ogni checkpoint di `start()` (voiceClientStt.ts:302, 316, 379, 394,
+  //      413, 437) uscirà con `voice_stream_start_cancelled` prima di toccare
+  //      l'hardware.
+  //   2. invoca `session.stop()` per il caso in cui start() sia già
+  //      completato e il recognizer sia attivo (stop reale del mic).
+  //   3. è idempotente (seconda chiamata = no-op).
   let stopIssued = false;
   if (stopController) {
     stopController.stop = async () => {
       if (stopIssued) return;
       stopIssued = true;
+      const s = session as any;
+      // (1) Marca stopRequested globale PRIMA di qualunque await.
+      try { s.stopRequested = true; } catch {}
+      // (2) Stop reale: no-op se session.start() non è ancora arrivato a
+      //     ExpoSpeechRecognitionModule.start(); hard-stop del mic nativo
+      //     altrimenti. Non blocchiamo il chiamante oltre lo stop.
       try {
-        const s = session as any;
         if (typeof s.stop === 'function') {
           await s.stop().catch(() => {});
         }
       } catch {}
-      // Attesa esplicita del final con timeout controllato (2s).
       // Il final può ancora arrivare via onFinal → resolveFinal(text); se
-      // non arriva entro 2s, onStop(2000ms) ha già risolto con '' sopra.
-      // Non blocchiamo: la Promise `done` sarà consumata dal main flow.
+      // non arriva entro 2s, `onStop` risolve con '' sopra. onError/onDone
+      // di voiceClientStt (riga 1064/1069/1151) chiudono anch'essi con ''.
     };
   }
 
-  // 4. Avvia la sessione in modalità appropriata (HF auto-endpoint vs PTT)
-  const autoEndpoint = mode === 'hf';
-  // L'API esistente della sessione espone startRecognition(lang, autoEndpoint).
-  // Se la firma non accetta autoEndpoint, viene ignorato (compat).
+  // === OLLENYA 18.3-rc7 — percorso di avvio RISOLUTO ========================
+  // Chiamiamo l'entry PUBBLICO `start()` di VoiceClientSttSession passando:
+  //   - `profileLang: 'it-IT'`
+  //   - `autoEndpoint`: HF → true (endpointing adattivo),
+  //                     PTT → false (continuous iOS + endpointing manuale).
+  //     Questo è il flag che in voiceClientStt.ts:800-805 attiva
+  //     `continuous:true` su iOS in PTT, garantendo che SFSpeechRecognizer
+  //     NON auto-finalizzi durante le pause del parlato.
+  //   - `localTranscriptOnly: true`: evita l'apertura della WS Deepgram
+  //     legacy (voiceClientStt.ts:1067) — il DI non deve MAI aprire quel
+  //     canale perché il testo viaggia solo sulla WS /api/device/converse-ws
+  //     nel passo successivo del turno DI.
+  //
+  // Il percorso `start()` esegue inoltre:
+  //   - permission check (ExpoSpeechRecognitionModule.requestPermissionsAsync)
+  //   - audio-mode `allowsRecording=true` + category playAndRecord/measurement
+  //   - Android Fix C2 (release AudioFocus pre-STT)
+  //   - detect audio route
+  //   - startRecognition(lang) con i flag privati corretti
+  //
+  // In RC6 tutto questo era BYPASSATO (chiamata diretta a `startRecognition`
+  // privato): tap a freddo poteva partire con mic muto o senza permesso, e
+  // `autoEndpoint` restava al default `true`.
   try {
     const s = session as any;
-    if (typeof s.startRecognition === 'function') {
-      await s.startRecognition('it-IT', autoEndpoint);
-    } else if (typeof s.start === 'function') {
-      await s.start({profileLang: 'it-IT', autoEndpoint});
-    } else {
+    if (typeof s.start !== 'function') {
       throw new Error('VoiceClientSttSession: entry point non supportato');
     }
+    await s.start({
+      profileLang: 'it-IT',
+      autoEndpoint,
+      localTranscriptOnly: true,
+    });
   } catch (e) {
     try {
       if (acousticStarted) await acoustic.stop();
     } catch {}
-    throw e instanceof Error ? e : new Error(String(e));
+    // Se lo stop è arrivato in init → voice_stream_start_cancelled.
+    // Trattiamo come no_speech normale: resolve('') invece di rethrow.
+    const msg = String((e as any)?.message || e || '');
+    if (stopIssued || /voice_stream_start_cancelled|cancelled/i.test(msg)) {
+      resolveFinal('');
+    } else {
+      throw e instanceof Error ? e : new Error(msg);
+    }
   }
 
   // 5. Attendi final (con timeout generoso: 30s per PTT, 60s per HF)

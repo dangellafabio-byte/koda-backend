@@ -5067,6 +5067,21 @@ export default function Taccuino() {
     pttRecordingRef.current = true;
     // OLLENYA 18.3-rc6: timestamp press-in per guard anti-cancellation.
     pttPressInAtRef.current = Date.now();
+    // === OLLENYA 18.3-rc7 — serializzazione turni DI (no sessioni sovrapposte)
+    // Se un turno DI precedente è ancora in volo (STT → packet → WS DI →
+    // audio), il suo stopController è ancora valido. Lo invochiamo ORA per
+    // chiudere pulito la sessione STT precedente PRIMA che il nuovo
+    // press-in avvii una seconda sessione: evita 2 recognizer concorrenti,
+    // doppio final, doppia risposta. Il turno vecchio proseguirà in
+    // background (text/audio dal WS DI) ma il barge-in del player qui
+    // sotto ne tronca la riproduzione.
+    try {
+      const inflightStop = diStopControllerRef.current;
+      if (diInFlightRef.current && inflightStop) {
+        console.log(`[OLLENYA_PTT_DI] press-in during in-flight turn → cancel previous STT`);
+        void inflightStop.stop().catch(() => {});
+      }
+    } catch {}
     // === OLLENYA 18.3-rc3 — barge-in DI ========================================
     // Se è in corso riproduzione audio DI, il nuovo pressIn interrompe il
     // player (barge-in) e porta subito in 'recording'.
@@ -5107,32 +5122,26 @@ export default function Taccuino() {
     }
   };
 
-  // === OLLENYA 18.3-rc6 — guard anti press-out spurio ========================
-  // Timestamp del press-in corrente (usato per scartare press-out sintetici
-  // emessi dal sistema entro una finestra minima — tipicamente conseguenze
-  // di re-render del parent, UIScrollView.touchesCancelled, o conflitti
-  // tap/longPress). Threshold conservativo: 250ms. Pressioni reali più brevi
-  // sono fisicamente plausibili ma su hold dichiarato (log utente mostra
-  // 5s) un pressOut sotto i 250ms è SEMPRE patologico.
+  // === OLLENYA 18.3-rc7 — guard anti press-out spurio (OSSERVATIVO) =========
+  // Timestamp del press-in corrente. In RC6 valori <PTT_MIN_HOLD_MS
+  // facevano `return` SENZA chiamare `stopController.stop()`, lasciando il
+  // microfono aperto fino al timeout di 30s (= "pressioni brevi lasciano
+  // il microfono attivo"). La cancellation sintetica reale era già stata
+  // sanata in RC6 alla radice (iosPttGestureActive convertito a ref →
+  // zero re-render della ScrollView → zero touchesCancelled). Il guard
+  // temporale è quindi ridondante e dannoso.
+  //
+  // RC7: manteniamo il timestamp solo per telemetria (log). Lo stop viene
+  // SEMPRE eseguito: su pressione breve il recognizer si chiude pulito,
+  // il DI riceve final vuoto → no_speech (gestione normale, nessun
+  // backoff, nessuna HF-disable).
   const pttPressInAtRef = useRef(0);
-  // Ignora il prossimo press-out entro MIN_HOLD_MS se è spurio (finger
-  // ancora down a livello logico). L'utente ha 5s di hold reale, qualunque
-  // press-out entro 250ms è gesture cancellation, non user intent.
-  const PTT_MIN_HOLD_MS = 250;
 
   const onBigButtonPressOut = () => {
     if (!pttRecordingRef.current) return;
-    // Guard: se il press-out arriva prima di PTT_MIN_HOLD_MS, è quasi
-    // certamente una cancellation sintetica (non il dito dell'utente).
-    // Logghiamo e IGNORIAMO, mantenendo il recording attivo.
-    const heldMs = pttPressInAtRef.current ? Date.now() - pttPressInAtRef.current : Number.MAX_SAFE_INTEGER;
-    if (heldMs < PTT_MIN_HOLD_MS) {
-      console.warn(`[OLLENYA_PTT] press-out IGNORED after only ${heldMs}ms (threshold ${PTT_MIN_HOLD_MS}ms) — likely gesture cancellation, not user release`);
-      // NON resettiamo pttRecordingRef.current: la registrazione continua.
-      return;
-    }
+    const heldMs = pttPressInAtRef.current ? Date.now() - pttPressInAtRef.current : 0;
     pttRecordingRef.current = false;
-    console.log(`[OLLENYA_PTT] press-out after ${heldMs}ms (threshold ${PTT_MIN_HOLD_MS}ms) → stopping`);
+    console.log(`[OLLENYA_PTT] press-out after ${heldMs}ms → stopping (rc7: no min-hold guard)`);
     // === OLLENYA 18.3-rc3 — DI PTT release =====================================
     // Se è in corso un turno Device Intelligence, segnala lo stop al
     // recognizer locale. Il turno DI gestisce da solo la dispatch del
@@ -5140,7 +5149,7 @@ export default function Taccuino() {
     // Nessun upload audio: il DI non ha mai aperto un recorder esterno.
     const diCtrl = diStopControllerRef.current;
     if (diInFlightRef.current && diCtrl) {
-      console.log(`[OLLENYA_PTT_DI] press-out → stopController.stop()`);
+      console.log(`[OLLENYA_PTT_DI] press-out → stopController.stop() (held=${heldMs}ms)`);
       if (Platform.OS === "ios") iosPttGestureActiveRef.current = false;
       localPttPressRef.current += 1;
       void diCtrl.stop().catch((e) => {
