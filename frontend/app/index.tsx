@@ -5067,24 +5067,24 @@ export default function Taccuino() {
     pttRecordingRef.current = true;
     // OLLENYA 18.3-rc6: timestamp press-in per guard anti-cancellation.
     pttPressInAtRef.current = Date.now();
+    // === OLLENYA 18.3-rc8 — session ID per diagnostica gesto PTT ============
+    // Ogni press-in riceve un ID univoco monotono. Press-out, termination-
+    // request, errori e stop arrivano SEMPRE loggati con lo stesso ID →
+    // il prossimo rapporto log identifica inequivocabilmente quale evento
+    // genera il release prematuro.
+    pttSessionIdRef.current += 1;
+    const sid = pttSessionIdRef.current;
+    pttActiveSidRef.current = sid;
+    console.log(`[OLLENYA_PTT_DIAG] sid=${sid} press-in captured (status=${status})`);
     // === OLLENYA 18.3-rc7 — serializzazione turni DI (no sessioni sovrapposte)
-    // Se un turno DI precedente è ancora in volo (STT → packet → WS DI →
-    // audio), il suo stopController è ancora valido. Lo invochiamo ORA per
-    // chiudere pulito la sessione STT precedente PRIMA che il nuovo
-    // press-in avvii una seconda sessione: evita 2 recognizer concorrenti,
-    // doppio final, doppia risposta. Il turno vecchio proseguirà in
-    // background (text/audio dal WS DI) ma il barge-in del player qui
-    // sotto ne tronca la riproduzione.
     try {
       const inflightStop = diStopControllerRef.current;
       if (diInFlightRef.current && inflightStop) {
-        console.log(`[OLLENYA_PTT_DI] press-in during in-flight turn → cancel previous STT`);
+        console.log(`[OLLENYA_PTT_DI] sid=${sid} press-in during in-flight turn → cancel previous STT`);
         void inflightStop.stop().catch(() => {});
       }
     } catch {}
-    // === OLLENYA 18.3-rc3 — barge-in DI ========================================
-    // Se è in corso riproduzione audio DI, il nuovo pressIn interrompe il
-    // player (barge-in) e porta subito in 'recording'.
+    // === OLLENYA 18.3-rc3 — barge-in DI ====================================
     try {
       const player = diAudioPlayerRef.current;
       if (player) {
@@ -5092,34 +5092,76 @@ export default function Taccuino() {
         try { player.remove?.(); } catch {}
         try { player.release?.(); } catch {}
         diAudioPlayerRef.current = null;
-        console.log(`[OLLENYA_PTT_DI] barge-in: DI audio player stopped`);
+        console.log(`[OLLENYA_PTT_DI] sid=${sid} barge-in: DI audio player stopped`);
       }
     } catch {}
     const localPress = (Platform.OS === "ios" || Platform.OS === "android") ? ++localPttPressRef.current : undefined;
     if (Platform.OS === "ios") iosPttGestureActiveRef.current = true;
-    const begin = () => {
-      if (localPress !== undefined) startLocalPtt(localPress);
-      else {
-        lastStartTalkAtRef.current = 0;
-        void startTalk();
+
+    // ====================================================================
+    // === OLLENYA 18.3-rc8 — DIFFERIMENTO SETSTATE + AUDIO-MODE ==========
+    // --------------------------------------------------------------------
+    // CAUSA ROOT (analisi log 2026-11-28): il cluster di press-out
+    // prematuri a 158-255ms coincide esattamente con la finestra in cui
+    // (a) setMicReady(false) + setStatus("recording") innescano un
+    //     re-render di Taccuino(),
+    // (b) setAudioModeAsync(record) cambia category AVAudioSession
+    //     emettendo una route-change notification.
+    // La combinazione fa perdere il responder iOS al Pressable DURANTE
+    // la pressione fisica → touchesCancelled → onPressOut sintetico.
+    //
+    // FIX rc8: tutte le mutazioni di stato React e l'avvio della
+    // pipeline voce (che internamente chiama setAudioModeAsync) sono
+    // differiti con setTimeout(0). In questo modo:
+    //   • UIKit ha un turno di event-loop per consolidare il responder
+    //     nativo del Pressable.
+    //   • Il re-render React e il cambio AVAudioSession avvengono DOPO
+    //     che il gesto è stato riconosciuto come "down stabile".
+    //   • Se nel frattempo arriva press-out (dito realmente alzato
+    //     entro i primi 16-30ms), pttRecordingRef.current==false e il
+    //     bootstrap non parte: nessun microfono orfano.
+    //   • Nessuna soglia arbitraria: 0ms di delay logico, è solo un
+    //     passaggio di scheduler per sincronizzare JS ↔ UIKit.
+    // ====================================================================
+    const beginDeferred = () => {
+      // Guard 1: se press-out è già arrivato (release istantaneo <16ms),
+      // non avviare il bootstrap: evita micro aperto su tap ultra-breve.
+      if (!pttRecordingRef.current) {
+        console.log(`[OLLENYA_PTT_DIAG] sid=${sid} begin skipped — released before deferred start`);
+        return;
+      }
+      // Guard 2: se è arrivato un press-in più recente (press-sid cambiato),
+      // non partire: il nuovo press-in ha già la ownership.
+      if (pttActiveSidRef.current !== sid) {
+        console.log(`[OLLENYA_PTT_DIAG] sid=${sid} begin skipped — superseded by sid=${pttActiveSidRef.current}`);
+        return;
+      }
+      // v70.15: reset micReady → UI "Preparazione microfono..." dal press-in.
+      setMicReady(false);
+      micReallyActiveRef.current = false;
+      console.log(`[OLLENYA_PTT] sid=${sid} press-in → start recording (status=${status})`);
+      const begin = () => {
+        if (localPress !== undefined) startLocalPtt(localPress);
+        else {
+          lastStartTalkAtRef.current = 0;
+          void startTalk();
+        }
+      };
+      if (status !== "idle") {
+        try { onBigButton(); } catch {}
+        setTimeout(() => {
+          if (pttRecordingRef.current &&
+            pttActiveSidRef.current === sid &&
+            (localPress === undefined || localPttPressRef.current === localPress)) begin();
+        }, 60);
+      } else {
+        begin();
       }
     };
-    // v70.15: reset immediato micReady → UI mostra "Preparazione microfono..."
-    // dal press-in; verrà messo a true quando onRecognitionActive arriva.
-    setMicReady(false);
-    micReallyActiveRef.current = false;
-    console.log(`[OLLENYA_PTT] press-in → start recording (status=${status})`);
-    if (status !== "idle") {
-      // Ollenya sta parlando/pensando: hard-stop poi start.
-      // onBigButton ha già tutta la logica di hard-stop → riusiamo.
-      try { onBigButton(); } catch {}
-      setTimeout(() => {
-        if (pttRecordingRef.current &&
-          (localPress === undefined || localPttPressRef.current === localPress)) begin();
-      }, 60);
-    } else {
-      begin();
-    }
+    // setTimeout(0) è il minimo scheduler delay che consente a UIKit di
+    // consolidare il gesto PRIMA del re-render + cambio AVAudioSession.
+    // Non è un'attesa osservabile dall'utente (0ms logici, ~1 frame fisico).
+    setTimeout(beginDeferred, 0);
   };
 
   // === OLLENYA 18.3-rc7 — guard anti press-out spurio (OSSERVATIVO) =========
@@ -5136,24 +5178,36 @@ export default function Taccuino() {
   // il DI riceve final vuoto → no_speech (gestione normale, nessun
   // backoff, nessuna HF-disable).
   const pttPressInAtRef = useRef(0);
+  // === OLLENYA 18.3-rc8 — identificatore di sessione gesto PTT =============
+  // Ogni press-in riceve un ID univoco monotono. Questo ID è stampato in
+  // tutti i log del gesto (press-in, press-out, termination-request,
+  // bootstrap skipped) così il log diagnostico di qualunque malfunzione
+  // futura permette di correlare inequivocabilmente eventi di uno stesso
+  // tocco. `pttActiveSidRef` è l'ID del tocco "vivo" ad un dato istante:
+  // se arriva un press-in nuovo mentre il bootstrap differito del
+  // precedente non è ancora partito, il vecchio bootstrap viene scartato.
+  const pttSessionIdRef = useRef(0);
+  const pttActiveSidRef = useRef(0);
 
   const onBigButtonPressOut = () => {
     if (!pttRecordingRef.current) return;
     const heldMs = pttPressInAtRef.current ? Date.now() - pttPressInAtRef.current : 0;
+    const sid = pttActiveSidRef.current;
+    // === OLLENYA 18.3-rc8 — invalidazione sid ==============================
+    // Marchiamo il sid come "non più attivo" così eventuali bootstrap
+    // differiti (setTimeout 0 in onBigButtonPressIn) che non sono ancora
+    // partiti si auto-annullano al guard `pttActiveSidRef.current !== sid`.
+    pttActiveSidRef.current = 0;
     pttRecordingRef.current = false;
-    console.log(`[OLLENYA_PTT] press-out after ${heldMs}ms → stopping (rc7: no min-hold guard)`);
-    // === OLLENYA 18.3-rc3 — DI PTT release =====================================
-    // Se è in corso un turno Device Intelligence, segnala lo stop al
-    // recognizer locale. Il turno DI gestisce da solo la dispatch del
-    // final (via VoiceClientSttSession.stop) e il resto del flusso.
-    // Nessun upload audio: il DI non ha mai aperto un recorder esterno.
+    console.log(`[OLLENYA_PTT] sid=${sid} press-out after ${heldMs}ms → stopping (rc8: no min-hold guard)`);
+    // === OLLENYA 18.3-rc3 — DI PTT release =================================
     const diCtrl = diStopControllerRef.current;
     if (diInFlightRef.current && diCtrl) {
-      console.log(`[OLLENYA_PTT_DI] press-out → stopController.stop() (held=${heldMs}ms)`);
+      console.log(`[OLLENYA_PTT_DI] sid=${sid} press-out → stopController.stop() (held=${heldMs}ms)`);
       if (Platform.OS === "ios") iosPttGestureActiveRef.current = false;
       localPttPressRef.current += 1;
       void diCtrl.stop().catch((e) => {
-        console.warn(`[OLLENYA_PTT_DI] stopController.stop failed: ${e}`);
+        console.warn(`[OLLENYA_PTT_DI] sid=${sid} stopController.stop failed: ${e}`);
       });
       return;
     }
@@ -7673,6 +7727,32 @@ export default function Taccuino() {
               <>
                 <Pressable
                   ref={orbBtnRef}
+                  // === OLLENYA 18.3-rc8 — rifiuto termination responder ====
+                  // Quando la ScrollView genitore o un qualsiasi componente
+                  // UIKit tenta di "rubare" il responder al Pressable
+                  // (tipicamente causato da re-render JS o route-change
+                  // AVAudioSession mentre il dito è ancora premuto), la
+                  // richiesta arriva via onStartShouldSetResponderCapture /
+                  // onResponderTerminationRequest. Ritornando `false`
+                  // teniamo il responder nel Pressable: il gesto di press
+                  // non viene cancellato a metà, continua fino al reale
+                  // sollevamento del dito. Non impedisce lo scroll
+                  // orizzontale perché canCancelContentTouches=false è già
+                  // impostato sulla ScrollView.
+                  onStartShouldSetResponder={() => true}
+                  onResponderTerminationRequest={() => {
+                    console.log(`[OLLENYA_PTT_DIAG] sid=${pttActiveSidRef.current} termination requested → REJECTED`);
+                    return false;
+                  }}
+                  onResponderTerminate={() => {
+                    // Log OSSERVATIVO: se UIKit TERMINA comunque il gesto
+                    // (es. system alert, call, screen lock), onPressOut
+                    // non arriverà. Qui lo rileviamo e chiudiamo pulito.
+                    console.log(`[OLLENYA_PTT_DIAG] sid=${pttActiveSidRef.current} responder TERMINATED by system`);
+                    if (pttRecordingRef.current) {
+                      try { onBigButtonPressOut(); } catch {}
+                    }
+                  }}
                   onPressIn={() => {
                     // v67.11 (Fabio 2026-06-24): Push-to-Talk quando
                     // "Mani libere" è OFF. Handler no-op se HF è ON.
