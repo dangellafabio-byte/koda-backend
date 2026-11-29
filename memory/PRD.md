@@ -40,3 +40,10 @@ App Ollenya (iOS/Android, Expo + FastAPI + MongoDB + Railway) di supporto emotiv
 - Gesture PTT nativa: aggiunto .runOnJS(true) (senza, i callback erano worklet sul thread UI → errore nativo al primo tocco).
 - Pressable non chiama più onBigButtonPressIn/Out né lo stop su responder-terminate: unico proprietario del PTT = pttNativeGesture.
 - Export JS iOS/Android OK (--dev; hermesc linux non eseguibile nel pod). Test logici 71/71 OK. Verifica su dispositivo NON eseguita.
+
+## RC11 consolidata (2026-11-29) — HEAD 965fbbb0 (solo locale, non su GitHub)
+- runtimeVersion 1.0.135; log [OLLENYA_BUNDLE] (runtime, canale, embedded/ota, update_id, commit).
+- PTT: nessun timeout durante la pressione; 5s di attesa del testo dopo il rilascio; stop reason=finger_release|gesture_cancelled; rilascio durante preparazione audio/avvio STT gestito (stopPending).
+- Test: rc6 23, rc7 33, rc8 5, rc10 10, rc11 16 = 87/87. Export iOS/Android --dev OK. tsc baseline 24 invariato.
+- HEAD contiene tutti i file dei rami remoti; PR #4 incompleta (manca expo-sqlite, moduli nativi, cartella 'lib.' errata): da chiudere senza merge.
+- Anteprima web vuota (wa-sqlite.wasm) preesistente, non riguarda iOS/Android.
