@@ -248,6 +248,12 @@ export async function runOfflineSttSession(
       // non arriva entro 2s, `onStop` risolve con '' sopra. onError/onDone
       // di voiceClientStt (riga 1064/1069/1151) chiudono anch'essi con ''.
     };
+    // RC11: rilascio arrivato prima del collegamento → applica subito
+    // (stopRequested=true prima di start(): il riconoscitore non parte).
+    if ((stopController as any).stopPending) {
+      console.log('[OLLENYA_PTT_DIAG] release arrived before STT start → cancelling start');
+      void stopController.stop();
+    }
   }
 
   // === OLLENYA 18.3-rc7 — percorso di avvio RISOLUTO ========================

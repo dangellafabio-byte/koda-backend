@@ -3678,6 +3678,8 @@ export default function Taccuino() {
   // ============================================================
   const startTalkStreaming = async () => {
     const autoEndpoint = handsFreeRef.current;
+    // RC11: sid del tocco PTT che ha avviato questo turno (0 in HF).
+    const pttSidAtStart = autoEndpoint ? 0 : pttActiveSidRef.current;
     if (status !== "idle" && status !== "speaking") return;
     // === GUARD 2026-06-28 v26 — protezione cascata ===
     // Anche se startTalkInternal ha già fatto i suoi check, blocchiamo
@@ -3711,6 +3713,11 @@ export default function Taccuino() {
       console.log(`[OLLENYA_STREAM_CLIENT] audio prep done (via prewarmMic)`);
     } catch (e) {
       console.warn(`[OLLENYA_STREAM_CLIENT] audio prep failed: ${e}`);
+    }
+    // RC11: rilascio PTT avvenuto durante prewarmMic → nessuna sessione.
+    if (pttSidAtStart !== 0 && pttActiveSidRef.current !== pttSidAtStart) {
+      console.log(`[OLLENYA_PTT_DIAG] sid=${pttSidAtStart} released during audio prep → session not started`);
+      return;
     }
 
     // Placeholder optimistic (verrà aggiornato quando arriva stt_final)
@@ -3771,7 +3778,12 @@ export default function Taccuino() {
           let diAudioParts: string[] = [];
           let diAudioEnded = false;
           // Stop controller per PTT release.
-          const stopController = { stop: async () => {} };
+          // RC11: se il rilascio arriva PRIMA che runSttSession colleghi lo
+          // stop reale, il placeholder registra la richiesta (stopPending);
+          // runSttSession la applica prima di avviare il riconoscitore.
+          const stopController: { stop: () => Promise<void>; stopPending?: boolean } = {
+            stop: async () => { stopController.stopPending = true; },
+          };
           diStopControllerRef.current = stopController;
           await runDeviceIntelligenceTurn({
             mode: autoEndpoint ? 'hf' : 'ptt',
@@ -5296,6 +5308,7 @@ export default function Taccuino() {
     if (pttRecordingRef.current) onBigButtonPressOut(reason);
   }, [onBigButtonPressOut]);
 
+  const freeGate = isFreeGate();
   const pttNativeGesture = useMemo(() => {
     return Gesture.LongPress()
       // minDuration=0: il gesto viene "attivato" al primo touch, non
@@ -5309,9 +5322,9 @@ export default function Taccuino() {
       // componente wrappato, il gesto NON si cancella. Riproduce il
       // comportamento tipico di un walkie-talkie fisico.
       .shouldCancelWhenOutside(false)
-      // enabled: disattivato in HF ON (il tap normale del Pressable
-      // sotto gestisce il toggle HF). Attivato in HF OFF.
-      .enabled(!handsFree)
+      // enabled: disattivato in HF ON e per utenti Free (il tap del
+      // Pressable mostra il teaser Premium). Attivato in HF OFF.
+      .enabled(!handsFree && !freeGate)
       // runOnJS(true): OBBLIGATORIO. Senza, il plugin worklets di
       // babel-preset-expo trasforma onBegin/onFinalize in worklet eseguiti
       // sul thread UI, che non possono chiamare funzioni JS normali
@@ -5331,7 +5344,7 @@ export default function Taccuino() {
       .onFinalize((_e, success) => {
         onPttPressOutStable(success ? "finger_release" : "gesture_cancelled");
       });
-  }, [handsFree, onPttPressInStable, onPttPressOutStable]);
+  }, [handsFree, freeGate, onPttPressInStable, onPttPressOutStable]);
 
   const onBigButton = () => {
     // === FIX v65.27 (2026-09-07) — DIMMER SWALLOW FIRST-TAP (deterministic) ==
