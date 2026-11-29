@@ -1,0 +1,22 @@
+name: Verify Frontend
+
+on:
+  workflow_dispatch:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: yarn install --frozen-lockfile
+      - name: Verify iOS and Android
+        env:
+          EXPO_PUBLIC_USE_CLIENT_STT: "true"
+        run: npx expo export --platform ios --platform android
