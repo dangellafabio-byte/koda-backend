@@ -1,5 +1,8 @@
 // Disposable native test build. The normal Expo configuration comes from app.json.
 module.exports = ({config}) => {
+  // RC11: commit sorgente del bundle (EAS Build / GitHub Actions), per i log.
+  const sourceCommit = (process.env.EAS_BUILD_GIT_COMMIT_HASH || process.env.GITHUB_SHA || 'unknown').slice(0, 12);
+  config = {...config, extra: {...(config.extra || {}), ollenyaSourceCommit: sourceCommit}};
   const smoke = process.env.OLLENYA_NATIVE_CANDIDATE === '1';
   const review = process.env.OLLENYA_LOCAL_MEMORY_APP_CANDIDATE === '1';
   const isolated = process.env.OLLENYA_ISOLATED_BUILD === '1' ||

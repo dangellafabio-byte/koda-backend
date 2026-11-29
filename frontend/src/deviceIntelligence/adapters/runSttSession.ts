@@ -223,10 +223,16 @@ export async function runOfflineSttSession(
   //      completato e il recognizer sia attivo (stop reale del mic).
   //   3. è idempotente (seconda chiamata = no-op).
   let stopIssued = false;
+  // RC11: rete di sicurezza post-rilascio (non durante la pressione).
+  let releaseTimer: ReturnType<typeof setTimeout> | undefined;
   if (stopController) {
     stopController.stop = async () => {
       if (stopIssued) return;
       stopIssued = true;
+      releaseTimer = setTimeout(() => {
+        console.log('[OLLENYA_PTT_DIAG] final not received 5s after release → empty');
+        try { resolveFinal(''); } catch {}
+      }, 5_000);
       const s = session as any;
       // (1) Marca stopRequested globale PRIMA di qualunque await.
       try { s.stopRequested = true; } catch {}
@@ -291,17 +297,23 @@ export async function runOfflineSttSession(
     }
   }
 
-  // 5. Attendi final (con timeout generoso: 30s per PTT, 60s per HF)
-  const timeoutMs = autoEndpoint ? 60_000 : 30_000;
+  // 5. Attendi final.
+  // HF: timeout di sicurezza 60s (endpoint automatico).
+  // PTT (RC11): NESSUN timeout mentre il dito è premuto — l'acquisizione
+  // termina solo col rilascio (stopController.stop). Dopo il rilascio
+  // attendiamo il final al massimo 5s, poi chiudiamo pulito con ''.
   let finalText = '';
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<string>((_, rej) => {
+    if (autoEndpoint) {
+      timer = setTimeout(() => rej(new Error('stt_timeout')), 60_000);
+    }
+  });
   try {
-    finalText = await Promise.race([
-      done,
-      new Promise<string>((_, rej) =>
-        setTimeout(() => rej(new Error('stt_timeout')), timeoutMs),
-      ),
-    ]);
+    finalText = await Promise.race([done, timeout]);
   } finally {
+    if (timer) clearTimeout(timer);
+    if (releaseTimer) clearTimeout(releaseTimer);
     // 6. Cleanup: ferma sessione + tap acustico
     try {
       const s = session as any;

@@ -585,12 +585,30 @@ export default function Taccuino() {
   // buildtag → l'utente pensava che la build non contenesse i fix mentre
   // in realtà erano dentro. Ora l'unica fonte di verità è QUI SOPRA.
   const OLLENYA_BUILD_SHORT_TAG = Platform.OS === "android"
-    ? "build-v70.24-di-18.3-rc6-android"
-    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.24-di-18.3-rc6-testmemoria" : "build-v70.24-di-18.3-rc6-standard");
-  const OLLENYA_BUILD_DATE = "2026-11-27";
+    ? "build-v70.25-di-18.3-rc11-android"
+    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.25-di-18.3-rc11-testmemoria" : "build-v70.25-di-18.3-rc11-standard");
+  const OLLENYA_BUILD_DATE = "2026-11-29";
+  useEffect(() => {
+    // RC11 — identità del bundle realmente in esecuzione (embedded vs OTA).
+    try {
+      const extra = (Constants.expoConfig?.extra as any) || {};
+      console.log(
+        `[OLLENYA_BUNDLE] rc=RC11 tag=${OLLENYA_BUILD_SHORT_TAG} ` +
+        `app_version=${Constants.expoConfig?.version ?? "?"} ` +
+        `runtime=${Updates.runtimeVersion ?? Constants.expoConfig?.runtimeVersion ?? "?"} ` +
+        `channel=${Updates.channel ?? "?"} ` +
+        `origin=${Updates.isEmbeddedLaunch ? "embedded" : "ota"} ` +
+        `update_id=${Updates.updateId ?? "none"} ` +
+        `update_created=${Updates.createdAt ? Updates.createdAt.toISOString() : "none"} ` +
+        `source_commit=${extra.ollenyaSourceCommit ?? "unknown"}`
+      );
+    } catch (e) {
+      console.warn(`[OLLENYA_BUNDLE] identity log failed: ${e}`);
+    }
+  }, []);
   useEffect(() => {
     console.log(
-      `[OLLENYA_BUILDTAG] ${OLLENYA_BUILD_SHORT_TAG} v18.3-rc6+device-intelligence+memory-firewall+sqlcipher+acoustic-safe+ptt-di+audio-continuity+diag-manual-only+ptt-stable-gesture+no-speech-classification build=${OLLENYA_BUILD_DATE} ` +
+      `[OLLENYA_BUILDTAG] ${OLLENYA_BUILD_SHORT_TAG} v18.3-rc11+device-intelligence+memory-firewall+sqlcipher+acoustic-safe+ptt-di+audio-continuity+diag-manual-only+ptt-stable-gesture+no-speech-classification build=${OLLENYA_BUILD_DATE} ` +
         `verbose=${OLLENYA_DEBUG_VERBOSE} ` +
         `features=DI_18_3_RC6,MEMORY_FIREWALL_CLIENT,STT_ON_DEVICE_STRICT,ACOUSTIC_IOS_INSTALLTAP,ACOUSTIC_ANDROID_DERIVED,SQLCIPHER_LOCAL_MEMORY,DEVICE_ONLY_HEADER,HF_DI_SWITCH,PTT_DI_SWITCH_FULL,AUDIO_SINGLE_PLAYER,BARGE_IN,DIAG_MANUAL_ONLY_NO_AUTORUN,PTT_SCROLL_NO_RERENDER,PTT_HOLD_GUARD_250MS,PTT_LONGPRESS_NEUTRALIZED,STT_WAIT_FINAL_2S,NO_SPEECH_CLASSIFIED,HF_ERROR_BACKOFF_V18_3,ELEVENLABS_ROTATED,INWORLD_ROTATED,EMERGENT_LLM_ROTATED,MONGO_USER_ROTATED,DEEPGRAM_REMOVED${OLLENYA_DEBUG_VERBOSE ? ",BYPASS,TTS_LOOP,TTS_STOP" : ""}`
     );
@@ -5189,10 +5207,11 @@ export default function Taccuino() {
   const pttSessionIdRef = useRef(0);
   const pttActiveSidRef = useRef(0);
 
-  const onBigButtonPressOut = () => {
+  const onBigButtonPressOut = (reason: string = "unknown") => {
     if (!pttRecordingRef.current) return;
     const heldMs = pttPressInAtRef.current ? Date.now() - pttPressInAtRef.current : 0;
     const sid = pttActiveSidRef.current;
+    console.log(`[OLLENYA_PTT_DIAG] sid=${sid} stop reason=${reason} held=${heldMs}ms`);
     // === OLLENYA 18.3-rc8 — invalidazione sid ==============================
     // Marchiamo il sid come "non più attivo" così eventuali bootstrap
     // differiti (setTimeout 0 in onBigButtonPressIn) che non sono ancora
@@ -5271,10 +5290,10 @@ export default function Taccuino() {
   const onPttPressInStable = useCallback(() => {
     onBigButtonPressIn();
   }, [onBigButtonPressIn]);
-  const onPttPressOutStable = useCallback(() => {
+  const onPttPressOutStable = useCallback((reason: string) => {
     // Guard: onFinalize scatta anche su cancel; press-out è idempotente
     // perché controlla pttRecordingRef.current all'inizio.
-    if (pttRecordingRef.current) onBigButtonPressOut();
+    if (pttRecordingRef.current) onBigButtonPressOut(reason);
   }, [onBigButtonPressOut]);
 
   const pttNativeGesture = useMemo(() => {
@@ -5304,8 +5323,13 @@ export default function Taccuino() {
       })
       // onFinalize: SEMPRE chiamato alla fine del gesto, success o no.
       // Equivalente press-out. Idempotente via pttRecordingRef guard.
-      .onFinalize(() => {
-        onPttPressOutStable();
+      // RC11 diagnostica: success=true → dito sollevato (rilascio fisico);
+      // success=false → gesto annullato dal sistema/altro riconoscitore.
+      .onTouchesCancelled(() => {
+        console.log(`[OLLENYA_PTT_DIAG] sid=${pttActiveSidRef.current} native touchesCancelled`);
+      })
+      .onFinalize((_e, success) => {
+        onPttPressOutStable(success ? "finger_release" : "gesture_cancelled");
       });
   }, [handsFree, onPttPressInStable, onPttPressOutStable]);
 
@@ -7739,6 +7763,11 @@ export default function Taccuino() {
         scrollEnabled={true}
         canCancelContentTouches={false}
         delaysContentTouches={false}
+        onScrollBeginDrag={() => {
+          if (pttRecordingRef.current) {
+            console.log(`[OLLENYA_PTT_DIAG] sid=${pttActiveSidRef.current} pager drag began during PTT hold`);
+          }
+        }}
         onScroll={(e) => {
           // === FIX FLASH ORB DURANTE SWIPE (richiesta utente 2026-06) ===
           // Prima viewMode si aggiornava SOLO al termine del momentum
