@@ -28,7 +28,7 @@ import {
   BackHandler,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { TouchableOpacity as GHTouchableOpacity } from "react-native-gesture-handler";
+import { TouchableOpacity as GHTouchableOpacity, GestureDetector, Gesture } from "react-native-gesture-handler";
 import { Ionicons } from "@expo/vector-icons";
 import HandsFreeOrb from "../components/HandsFreeOrb";
 import LasciaAndareIntroModal from "../components/LasciaAndareIntroModal";
@@ -5227,6 +5227,83 @@ export default function Taccuino() {
     });
   };
 
+  // ============================================================================
+  // === OLLENYA 18.3-rc10 — PTT GESTO NATIVO (react-native-gesture-handler) ===
+  // ----------------------------------------------------------------------------
+  // CAUSA FINALE identificata dai cluster 158-255ms (RC7) e 133-202ms (RC8):
+  // il responder-system JS di `Pressable` di react-native su iPhone 13+ è
+  // vulnerabile a `touchesCancelled` nativi emessi dal gesture-recognizer
+  // interno di `UIScrollView` anche con `canCancelContentTouches={false}`,
+  // su micro-movimenti del dito (variazioni di majorRadius/force della
+  // UITouch). Il JS `Pressability` non può proteggersi: `touchesCancelled`
+  // arriva via bridge e viene tradotto in `onPressOut` sintetico ~150-260ms
+  // dopo il touch-down. Nessun fix basato su setTimeout o responder-reject
+  // può prevenire un evento che arriva dal native side.
+  //
+  // SOLUZIONE rc10: il gesto PTT (hold continuo) è ora riconosciuto da un
+  // `Gesture.LongPress()` di react-native-gesture-handler. Questo gesto:
+  //   - vive sul UI thread nativo (non JS bridge)
+  //   - NON passa dal responder-system `Pressability`
+  //   - NON è cancellabile da `UIScrollView.touchesCancelled`
+  //   - è immune a re-render JS del componente genitore
+  //   - supporta `shouldCancelWhenOutside(false)` e `maxDistance(10000)`
+  //     per non cancellarsi su micro-movimenti del dito
+  //   - supporta `enabled()` dinamico → HF ON disattiva il gesto e fa
+  //     tornare il Pressable al controllo normale (tap + longPress)
+  //
+  // L'API chiama callback JS automaticamente (runOnJS implicito per
+  // handler non-worklet): onBegin ≡ press-in, onFinalize ≡ press-out
+  // (chiamato SEMPRE: release normale, cancel, fail). Dentro le callback
+  // riusiamo `onBigButtonPressIn`/`onBigButtonPressOut` esistenti SENZA
+  // modifiche: tutta la logica DI, serializzazione turni, barge-in,
+  // setTimeout fence, diagnostica sid, Hands-Free guard restano invariati.
+  //
+  // Il Pressable sottostante MANTIENE onPress (per tap single-tap in HF)
+  // e onLongPress (per toggle HF). Quando HF ON, `pttNativeGesture` è
+  // `enabled(false)` e lascia passare tutti gli eventi al Pressable
+  // (comportamento identico al pre-rc10). Quando HF OFF, la gesture
+  // nativa intercetta il gesto hold prima che Pressability lo processi.
+  //
+  // Callback stabili via useCallback: `pttNativeGesture` è memoizzata
+  // su (handsFree, [callbacks stabili]) → non viene ricreata ad ogni
+  // render di Taccuino(), evitando riconciliazioni del GestureDetector.
+  // ============================================================================
+  const onPttPressInStable = useCallback(() => {
+    onBigButtonPressIn();
+  }, [onBigButtonPressIn]);
+  const onPttPressOutStable = useCallback(() => {
+    // Guard: onFinalize scatta anche su cancel; press-out è idempotente
+    // perché controlla pttRecordingRef.current all'inizio.
+    if (pttRecordingRef.current) onBigButtonPressOut();
+  }, [onBigButtonPressOut]);
+
+  const pttNativeGesture = useMemo(() => {
+    return Gesture.LongPress()
+      // minDuration=0: il gesto viene "attivato" al primo touch, non
+      // dopo 500ms. `onBegin` scatta comunque al touch-down.
+      .minDuration(0)
+      // maxDistance=10000pt: il gesto NON si cancella per movimento del
+      // dito. Praticamente "infinito" — il PTT resta attivo finché il
+      // dito è sullo schermo, indipendentemente da quanto si muove.
+      .maxDistance(10000)
+      // shouldCancelWhenOutside=false: se il dito esce dall'area del
+      // componente wrappato, il gesto NON si cancella. Riproduce il
+      // comportamento tipico di un walkie-talkie fisico.
+      .shouldCancelWhenOutside(false)
+      // enabled: disattivato in HF ON (il tap normale del Pressable
+      // sotto gestisce il toggle HF). Attivato in HF OFF.
+      .enabled(!handsFree)
+      // onBegin: finger-down (equivalente press-in). Entra nel path PTT.
+      .onBegin(() => {
+        onPttPressInStable();
+      })
+      // onFinalize: SEMPRE chiamato alla fine del gesto, success o no.
+      // Equivalente press-out. Idempotente via pttRecordingRef guard.
+      .onFinalize(() => {
+        onPttPressOutStable();
+      });
+  }, [handsFree, onPttPressInStable, onPttPressOutStable]);
+
   const onBigButton = () => {
     // === FIX v65.27 (2026-09-07) — DIMMER SWALLOW FIRST-TAP (deterministic) ==
     // Se al momento del touch il dimmer era dimmed/dimming, il root View ha
@@ -7725,24 +7802,31 @@ export default function Taccuino() {
                 l'utente swipa alla Page 1 (reading). */}
             {inputMode !== "text" ? (
               <>
+                <GestureDetector gesture={pttNativeGesture}>
                 <Pressable
                   ref={orbBtnRef}
-                  // === OLLENYA 18.3-rc8 — rifiuto termination responder ====
-                  // Quando la ScrollView genitore o un qualsiasi componente
-                  // UIKit tenta di "rubare" il responder al Pressable
-                  // (tipicamente causato da re-render JS o route-change
-                  // AVAudioSession mentre il dito è ancora premuto), la
-                  // richiesta arriva via onStartShouldSetResponderCapture /
-                  // onResponderTerminationRequest. Ritornando `false`
-                  // teniamo il responder nel Pressable: il gesto di press
-                  // non viene cancellato a metà, continua fino al reale
-                  // sollevamento del dito. Non impedisce lo scroll
-                  // orizzontale perché canCancelContentTouches=false è già
-                  // impostato sulla ScrollView.
-                  onStartShouldSetResponder={() => true}
+                  // === OLLENYA 18.3-rc9 — responder guard CORRETTO ==========
+                  // RC8 aveva messo onStartShouldSetResponder={() => true}:
+                  // questo imponeva al Pressable di catturare SEMPRE il
+                  // responder iniziale, bloccando così il responder-transfer
+                  // alla ScrollView genitore quando il dito si muove
+                  // orizzontalmente → scroll orizzontale non funzionante
+                  // con HF OFF. RIMOSSO in rc9. Il Pressable mantiene il
+                  // comportamento di default di Pressability (richiede il
+                  // responder solo quando il gesto è plausibilmente un tap,
+                  // cedendolo alla ScrollView per uno scroll orizzontale).
+                  //
+                  // onResponderTerminationRequest resta: se il responder
+                  // deve essere ceduto per scroll verticale o altro, iOS
+                  // chiederà esplicitamente; qui rifiutiamo le richieste
+                  // generate da re-render/route-change del main thread.
+                  // RITORNARE `true` per press-out LEGITTIMI (fine scroll,
+                  // tocco uscito dall'area) e `false` solo durante hold
+                  // attivo del PTT.
                   onResponderTerminationRequest={() => {
-                    console.log(`[OLLENYA_PTT_DIAG] sid=${pttActiveSidRef.current} termination requested → REJECTED`);
-                    return false;
+                    const active = pttRecordingRef.current && pttActiveSidRef.current !== 0;
+                    console.log(`[OLLENYA_PTT_DIAG] sid=${pttActiveSidRef.current} termination requested → ${active ? 'REJECTED (PTT hold)' : 'ALLOWED (idle)'}`);
+                    return !active;
                   }}
                   onResponderTerminate={() => {
                     // Log OSSERVATIVO: se UIKit TERMINA comunque il gesto
@@ -7847,6 +7931,7 @@ export default function Taccuino() {
                   </View>
                 )}
               </Pressable>
+              </GestureDetector>
               </>
             ) : (
               <>
