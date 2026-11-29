@@ -35,3 +35,8 @@ App Ollenya (iOS/Android, Expo + FastAPI + MongoDB + Railway) di supporto emotiv
 - STT on-device strict, no fallback cloud (fail visibile all'utente).
 - Acustica iOS via installTap (sicuro). Android safe mode + feature derivate.
 - 24/24 test backend passati.
+
+## RC11 (2026-11-28) — commit 81b9ce7f (solo locale)
+- Gesture PTT nativa: aggiunto .runOnJS(true) (senza, i callback erano worklet sul thread UI → errore nativo al primo tocco).
+- Pressable non chiama più onBigButtonPressIn/Out né lo stop su responder-terminate: unico proprietario del PTT = pttNativeGesture.
+- Export JS iOS/Android OK (--dev; hermesc linux non eseguibile nel pod). Test logici 71/71 OK. Verifica su dispositivo NON eseguita.
