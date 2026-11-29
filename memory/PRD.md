@@ -47,3 +47,9 @@ App Ollenya (iOS/Android, Expo + FastAPI + MongoDB + Railway) di supporto emotiv
 - Test: rc6 23, rc7 33, rc8 5, rc10 10, rc11 16 = 87/87. Export iOS/Android --dev OK. tsc baseline 24 invariato.
 - HEAD contiene tutti i file dei rami remoti; PR #4 incompleta (manca expo-sqlite, moduli nativi, cartella 'lib.' errata): da chiudere senza merge.
 - Anteprima web vuota (wa-sqlite.wasm) preesistente, non riguarda iOS/Android.
+
+## RC12 (2026-11-29) — b9413fa9
+- Evidenza iPhone RC11: con HF OFF zero log press-in → gesture RNGH mai attivata.
+- PTT ora su onTouchStart/onTouchEnd/onTouchCancel del contenitore orb; stop reason finger_release(touch_end) | system_cancel(touch_cancel).
+- Pager: scrollEnabled/canCancelContentTouches = !pttHolding (prima canCancelContentTouches=false bloccava lo swipe quasi ovunque).
+- Test 87/87, export iOS/Android OK, tsc baseline 24.
