@@ -5293,6 +5293,11 @@ export default function Taccuino() {
       // enabled: disattivato in HF ON (il tap normale del Pressable
       // sotto gestisce il toggle HF). Attivato in HF OFF.
       .enabled(!handsFree)
+      // runOnJS(true): OBBLIGATORIO. Senza, il plugin worklets di
+      // babel-preset-expo trasforma onBegin/onFinalize in worklet eseguiti
+      // sul thread UI, che non possono chiamare funzioni JS normali
+      // (errore nativo al primo tocco). Verificato nel bundle iOS RC10.
+      .runOnJS(true)
       // onBegin: finger-down (equivalente press-in). Entra nel path PTT.
       .onBegin(() => {
         onPttPressInStable();
@@ -7832,20 +7837,18 @@ export default function Taccuino() {
                     // Log OSSERVATIVO: se UIKit TERMINA comunque il gesto
                     // (es. system alert, call, screen lock), onPressOut
                     // non arriverà. Qui lo rileviamo e chiudiamo pulito.
-                    console.log(`[OLLENYA_PTT_DIAG] sid=${pttActiveSidRef.current} responder TERMINATED by system`);
-                    if (pttRecordingRef.current) {
-                      try { onBigButtonPressOut(); } catch {}
-                    }
+                    // RC11: solo log. Il PTT è gestito ESCLUSIVAMENTE dalla
+                    // gesture nativa (onFinalize): la terminazione del
+                    // responder JS non deve più fermare la registrazione.
+                    console.log(`[OLLENYA_PTT_DIAG] sid=${pttActiveSidRef.current} responder TERMINATED by system (ignored, gesture owns PTT)`);
                   }}
-                  onPressIn={() => {
-                    // v67.11 (Fabio 2026-06-24): Push-to-Talk quando
-                    // "Mani libere" è OFF. Handler no-op se HF è ON.
-                    onBigButtonPressIn();
-                  }}
-                  onPressOut={() => {
-                    // v67.11: rilascio = stop + invia (solo in HF OFF).
-                    onBigButtonPressOut();
-                  }}
+                  // RC11: onPressIn/onPressOut del Pressable RIMOSSI dal PTT.
+                  // In RC10 restavano attivi insieme alla gesture nativa: il
+                  // press-out prematuro di Pressability (~180 ms, il bug
+                  // originale) continuava a fermare il PTT, e il press-in
+                  // partiva due volte (onBegin + onPressIn). Ora unico
+                  // proprietario del PTT = pttNativeGesture. In HF ON
+                  // onBigButtonPressIn/Out erano già no-op.
                   onPress={() => {
                     // v66.1 (Fabio 2026-06-16): Free tier → paywall teaser.
                     if (isFreeGate()) {
