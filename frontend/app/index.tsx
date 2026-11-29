@@ -28,7 +28,7 @@ import {
   BackHandler,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { TouchableOpacity as GHTouchableOpacity, GestureDetector, Gesture } from "react-native-gesture-handler";
+import { TouchableOpacity as GHTouchableOpacity } from "react-native-gesture-handler";
 import { Ionicons } from "@expo/vector-icons";
 import HandsFreeOrb from "../components/HandsFreeOrb";
 import LasciaAndareIntroModal from "../components/LasciaAndareIntroModal";
@@ -585,15 +585,15 @@ export default function Taccuino() {
   // buildtag → l'utente pensava che la build non contenesse i fix mentre
   // in realtà erano dentro. Ora l'unica fonte di verità è QUI SOPRA.
   const OLLENYA_BUILD_SHORT_TAG = Platform.OS === "android"
-    ? "build-v70.25-di-18.3-rc11-android"
-    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.25-di-18.3-rc11-testmemoria" : "build-v70.25-di-18.3-rc11-standard");
+    ? "build-v70.26-di-18.3-rc12-android"
+    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.26-di-18.3-rc12-testmemoria" : "build-v70.26-di-18.3-rc12-standard");
   const OLLENYA_BUILD_DATE = "2026-11-29";
   useEffect(() => {
     // RC11 — identità del bundle realmente in esecuzione (embedded vs OTA).
     try {
       const extra = (Constants.expoConfig?.extra as any) || {};
       console.log(
-        `[OLLENYA_BUNDLE] rc=RC11 tag=${OLLENYA_BUILD_SHORT_TAG} ` +
+        `[OLLENYA_BUNDLE] rc=RC12 tag=${OLLENYA_BUILD_SHORT_TAG} ` +
         `app_version=${Constants.expoConfig?.version ?? "?"} ` +
         `runtime=${Updates.runtimeVersion ?? Constants.expoConfig?.runtimeVersion ?? "?"} ` +
         `channel=${Updates.channel ?? "?"} ` +
@@ -608,7 +608,7 @@ export default function Taccuino() {
   }, []);
   useEffect(() => {
     console.log(
-      `[OLLENYA_BUILDTAG] ${OLLENYA_BUILD_SHORT_TAG} v18.3-rc11+device-intelligence+memory-firewall+sqlcipher+acoustic-safe+ptt-di+audio-continuity+diag-manual-only+ptt-stable-gesture+no-speech-classification build=${OLLENYA_BUILD_DATE} ` +
+      `[OLLENYA_BUILDTAG] ${OLLENYA_BUILD_SHORT_TAG} v18.3-rc12+device-intelligence+memory-firewall+sqlcipher+acoustic-safe+ptt-di+audio-continuity+diag-manual-only+ptt-stable-gesture+no-speech-classification build=${OLLENYA_BUILD_DATE} ` +
         `verbose=${OLLENYA_DEBUG_VERBOSE} ` +
         `features=DI_18_3_RC6,MEMORY_FIREWALL_CLIENT,STT_ON_DEVICE_STRICT,ACOUSTIC_IOS_INSTALLTAP,ACOUSTIC_ANDROID_DERIVED,SQLCIPHER_LOCAL_MEMORY,DEVICE_ONLY_HEADER,HF_DI_SWITCH,PTT_DI_SWITCH_FULL,AUDIO_SINGLE_PLAYER,BARGE_IN,DIAG_MANUAL_ONLY_NO_AUTORUN,PTT_SCROLL_NO_RERENDER,PTT_HOLD_GUARD_250MS,PTT_LONGPRESS_NEUTRALIZED,STT_WAIT_FINAL_2S,NO_SPEECH_CLASSIFIED,HF_ERROR_BACKOFF_V18_3,ELEVENLABS_ROTATED,INWORLD_ROTATED,EMERGENT_LLM_ROTATED,MONGO_USER_ROTATED,DEEPGRAM_REMOVED${OLLENYA_DEBUG_VERBOSE ? ",BYPASS,TTS_LOOP,TTS_STOP" : ""}`
     );
@@ -5218,6 +5218,7 @@ export default function Taccuino() {
   // precedente non è ancora partito, il vecchio bootstrap viene scartato.
   const pttSessionIdRef = useRef(0);
   const pttActiveSidRef = useRef(0);
+  const [pttHolding, setPttHolding] = useState(false);
 
   const onBigButtonPressOut = (reason: string = "unknown") => {
     if (!pttRecordingRef.current) return;
@@ -5299,52 +5300,36 @@ export default function Taccuino() {
   // su (handsFree, [callbacks stabili]) → non viene ricreata ad ogni
   // render di Taccuino(), evitando riconciliazioni del GestureDetector.
   // ============================================================================
-  const onPttPressInStable = useCallback(() => {
+  // === OLLENYA 18.3-rc12 — PTT su eventi touch grezzi =====================
+  // Prova su iPhone (29/11 RC11): con HF OFF la gesture RNGH non ha mai
+  // emesso onBegin (zero log press-in). Ora il PTT usa gli eventi touch
+  // nativi di React Native (onTouchStart/End/Cancel) sul contenitore
+  // dell'orb: arrivano SEMPRE, indipendentemente dal responder, da
+  // Pressability e da gesture handler. Fine acquisizione SOLO quando il
+  // dito che ha iniziato il tocco si solleva (touch_end) o iOS annulla il
+  // tocco (touch_cancel) — distinti nei log. Durante la pressione il
+  // pager orizzontale è bloccato, così un piccolo movimento del dito non
+  // può trasformarsi in scroll e annullare il tocco.
+  const pttTouchIdRef = useRef<any>(null);
+  const onOrbTouchStart = (e: any) => {
+    if (handsFreeRef.current || isFreeGate()) return;
+    if (pttTouchIdRef.current !== null) return;
+    pttTouchIdRef.current = e?.nativeEvent?.identifier ?? 0;
+    console.log(`[OLLENYA_PTT_DIAG] touch_start id=${pttTouchIdRef.current}`);
+    setPttHolding(true);
     onBigButtonPressIn();
-  }, [onBigButtonPressIn]);
-  const onPttPressOutStable = useCallback((reason: string) => {
-    // Guard: onFinalize scatta anche su cancel; press-out è idempotente
-    // perché controlla pttRecordingRef.current all'inizio.
-    if (pttRecordingRef.current) onBigButtonPressOut(reason);
-  }, [onBigButtonPressOut]);
-
-  const freeGate = isFreeGate();
-  const pttNativeGesture = useMemo(() => {
-    return Gesture.LongPress()
-      // minDuration=0: il gesto viene "attivato" al primo touch, non
-      // dopo 500ms. `onBegin` scatta comunque al touch-down.
-      .minDuration(0)
-      // maxDistance=10000pt: il gesto NON si cancella per movimento del
-      // dito. Praticamente "infinito" — il PTT resta attivo finché il
-      // dito è sullo schermo, indipendentemente da quanto si muove.
-      .maxDistance(10000)
-      // shouldCancelWhenOutside=false: se il dito esce dall'area del
-      // componente wrappato, il gesto NON si cancella. Riproduce il
-      // comportamento tipico di un walkie-talkie fisico.
-      .shouldCancelWhenOutside(false)
-      // enabled: disattivato in HF ON e per utenti Free (il tap del
-      // Pressable mostra il teaser Premium). Attivato in HF OFF.
-      .enabled(!handsFree && !freeGate)
-      // runOnJS(true): OBBLIGATORIO. Senza, il plugin worklets di
-      // babel-preset-expo trasforma onBegin/onFinalize in worklet eseguiti
-      // sul thread UI, che non possono chiamare funzioni JS normali
-      // (errore nativo al primo tocco). Verificato nel bundle iOS RC10.
-      .runOnJS(true)
-      // onBegin: finger-down (equivalente press-in). Entra nel path PTT.
-      .onBegin(() => {
-        onPttPressInStable();
-      })
-      // onFinalize: SEMPRE chiamato alla fine del gesto, success o no.
-      // Equivalente press-out. Idempotente via pttRecordingRef guard.
-      // RC11 diagnostica: success=true → dito sollevato (rilascio fisico);
-      // success=false → gesto annullato dal sistema/altro riconoscitore.
-      .onTouchesCancelled(() => {
-        console.log(`[OLLENYA_PTT_DIAG] sid=${pttActiveSidRef.current} native touchesCancelled`);
-      })
-      .onFinalize((_e, success) => {
-        onPttPressOutStable(success ? "finger_release" : "gesture_cancelled");
-      });
-  }, [handsFree, freeGate, onPttPressInStable, onPttPressOutStable]);
+  };
+  const onOrbTouchFinish = (e: any, kind: "touch_end" | "touch_cancel") => {
+    const id = pttTouchIdRef.current;
+    if (id === null) return;
+    const changed: any[] = e?.nativeEvent?.changedTouches || [];
+    const remaining: any[] = e?.nativeEvent?.touches || [];
+    const mine = changed.length === 0 || remaining.length === 0 || changed.some((t) => t?.identifier === id);
+    if (!mine) return;
+    pttTouchIdRef.current = null;
+    setPttHolding(false);
+    onBigButtonPressOut(kind === "touch_end" ? "finger_release(touch_end)" : "system_cancel(touch_cancel)");
+  };
 
   const onBigButton = () => {
     // === FIX v65.27 (2026-09-07) — DIMMER SWALLOW FIRST-TAP (deterministic) ==
@@ -7773,8 +7758,8 @@ export default function Taccuino() {
         // scrollEnabled: permanentemente true. La pagina si scorre toccando
         //   l'area vuota AROUND l'orb (lo swipe orizzontale viene captato
         //   dalla ScrollView solo se la touch non inizia sul Pressable).
-        scrollEnabled={true}
-        canCancelContentTouches={false}
+        scrollEnabled={!pttHolding}
+        canCancelContentTouches={!pttHolding}
         delaysContentTouches={false}
         onScrollBeginDrag={() => {
           if (pttRecordingRef.current) {
@@ -7849,7 +7834,11 @@ export default function Taccuino() {
                 l'utente swipa alla Page 1 (reading). */}
             {inputMode !== "text" ? (
               <>
-                <GestureDetector gesture={pttNativeGesture}>
+                <View
+                  onTouchStart={onOrbTouchStart}
+                  onTouchEnd={(e) => onOrbTouchFinish(e, "touch_end")}
+                  onTouchCancel={(e) => onOrbTouchFinish(e, "touch_cancel")}
+                >
                 <Pressable
                   ref={orbBtnRef}
                   // === OLLENYA 18.3-rc9 — responder guard CORRETTO ==========
@@ -7976,7 +7965,7 @@ export default function Taccuino() {
                   </View>
                 )}
               </Pressable>
-              </GestureDetector>
+                </View>
               </>
             ) : (
               <>
