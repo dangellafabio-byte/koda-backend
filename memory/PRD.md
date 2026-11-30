@@ -70,3 +70,10 @@ App Ollenya (iOS/Android, Expo + FastAPI + MongoDB + Railway) di supporto emotiv
 - RC13 validato su iPhone (thinking immediato, risposte brevi 84-140 car.).
 - Swipe dall'eclissi con HF OFF: entro 600ms, dx>30pt prevalente → stop PTT (swipe_to_page) e scrollTo pagina scrittura.
 - Test 87/87, export iOS/Android OK. Serve Publish + build.
+
+## BASE D'ORO iOS — RC14 (2026-11-30, confermata dall'utente)
+- Codice: commit 503fc421, tag locale ollenya-ios-golden-rc14, ramo locale golden-ios-rc14.
+- Backend Railway: deployment aa70fcae-c2e9-4a63-8ffb-6e1f803ed51e.
+- App: TestFlight build con rc=RC14, runtime 1.0.135.
+- Verifica: testo = Inworld (gateway) -> anthropic/claude-haiku; voce = ElevenLabs eleven_flash_v2_5. Server DI non scrive su Mongo (legge solo sessions/profile).
+- GAP: in DI (PTT/HF) observeLocalMemory non viene chiamato -> nessuna nuova proposta di memoria locale; memory_writes=0 e' hardcoded.
