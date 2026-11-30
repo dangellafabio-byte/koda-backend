@@ -77,3 +77,8 @@ App Ollenya (iOS/Android, Expo + FastAPI + MongoDB + Railway) di supporto emotiv
 - App: TestFlight build con rc=RC14, runtime 1.0.135.
 - Verifica: testo = Inworld (gateway) -> anthropic/claude-haiku; voce = ElevenLabs eleven_flash_v2_5. Server DI non scrive su Mongo (legge solo sessions/profile).
 - GAP: in DI (PTT/HF) observeLocalMemory non viene chiamato -> nessuna nuova proposta di memoria locale; memory_writes=0 e' hardcoded.
+
+## RC15 (2026-11-30, autorizzato dall'utente)
+- Inworld TTS in PTT/HF col selettore A/B (Railway 209f2186); text_only per scrittura (Railway 2832e9f5, rollback 209f2186 → aa70fcae).
+- Memoria locale completata: local_turns SQLCipher, continuità lungo periodo, ricordi espliciti silenziosi, scrittura via DI, memory_writes reale. Commit 9b79f6a7.
+- Base d'oro RC14 (503fc421, tag ollenya-ios-golden-rc14) intatta. Nessuna build/OTA. Dettagli: memory/ARCHITETTURA_VERIFICA.md
