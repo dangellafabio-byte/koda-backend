@@ -80,6 +80,12 @@ export class CounterStore {
     }
   }
 
+  /** Scritture locali reali (SQLCipher), senza contare un nuovo turno. */
+  recordWrites(writes: number, bytes: number): void {
+    this.c.memory_writes += writes;
+    this.c.memory_bytes_written += bytes;
+  }
+
   latencyStats(): LatencyStats {
     const n = this.latencies.length;
     if (!n) return {samples: 0, p50_ms: null, p95_ms: null, avg_ms: null};

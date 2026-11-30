@@ -31,7 +31,7 @@ export interface DeviceStreamSession {
   readonly closed: boolean;
 }
 
-export function openDeviceStream(packet: Packet, cb: DeviceStreamCallbacks): DeviceStreamSession {
+export function openDeviceStream(packet: Packet, cb: DeviceStreamCallbacks, opts?: {textOnly?: boolean}): DeviceStreamSession {
   const tok = getAuthToken() || '';
   const wsBase = KODA_BACKEND_URL.replace(/^http/i, 'ws');
   const url = `${wsBase}/api/device/converse-ws?token=${encodeURIComponent(tok)}`;
@@ -48,7 +48,9 @@ export function openDeviceStream(packet: Packet, cb: DeviceStreamCallbacks): Dev
 
   ws.onopen = () => {
     try {
-      ws.send(JSON.stringify(packet));
+      // RC15: `text_only` (modalità scritta) è un'opzione di trasporto, non
+      // fa parte del packet: il server la rimuove prima della validazione.
+      ws.send(JSON.stringify(opts?.textOnly ? {...packet, text_only: true} : packet));
     } catch (e) {
       cb.onError?.(`send packet failed: ${e}`);
       close(1002, 'send failed');

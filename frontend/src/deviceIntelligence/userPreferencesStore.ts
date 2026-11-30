@@ -66,7 +66,7 @@ const IT_STOPWORDS = new Set([
   'non', 'più', 'meno', 'anche', 'già', 'ora', 'poi',
 ]);
 
-function normalize(s: string): string {
+export function normalizeIt(s: string): string {
   return s.toLowerCase()
     .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
@@ -74,7 +74,7 @@ function normalize(s: string): string {
     .join(' ');
 }
 
-function substringScore(query: string, text: string): number {
+export function substringScore(query: string, text: string): number {
   if (!query || !text) return 0;
   const qWords = query.split(/\s+/).filter(Boolean);
   if (!qWords.length) return 0;
@@ -95,14 +95,14 @@ export function recallImproved(
   const maxBytes = opts.maxBytes ?? 3500;
   if (opts.ephemeral) return []; // sealed mode
 
-  const qNorm = normalize(query);
+  const qNorm = normalizeIt(query);
   if (!qNorm) return [];
 
   const candidates = facts
     .filter(f => !f.deleted)
     .filter(f => !f.key.startsWith('pref:') && !f.key.startsWith('turn:'))
     .map(f => {
-      const vNorm = normalize(f.value);
+      const vNorm = normalizeIt(f.value);
       const score = substringScore(qNorm, vNorm);
       return {f, score};
     })

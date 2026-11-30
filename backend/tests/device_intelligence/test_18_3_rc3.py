@@ -274,3 +274,42 @@ async def test_firewall_per_request_context_blocks_writes():
     # Dopo reset: di nuovo consentito
     await db.taccuino_memories.insert_one({"canary": "after-ctx-rc3b"})
     c.close()
+
+
+# --- RC15: modalità scritta text_only → nessuna sintesi vocale -------------
+
+@pytest.mark.asyncio
+async def test_ws_text_only_skips_tts_and_strips_flag():
+    from device_intelligence import ws as ws_mod
+    sent, seen_packets, tts_calls = [], [], []
+
+    class FakeQP(dict):
+        def get(self, k, default=None):
+            return super().get(k, default)
+
+    class FakeWS:
+        client_state = None
+        query_params = FakeQP(token="t")
+        async def accept(self): pass
+        async def send_text(self, s): sent.append(s)
+        async def receive_text(self): return json.dumps({**_valid_packet(), "text_only": True})
+        async def close(self, code=1000, reason=""): pass
+
+    async def resolve_uid(tok): return "uid-x"
+
+    async def stream_generate(packet, uid):
+        seen_packets.append(dict(packet))
+        yield {"type": "final", "text": "Ciao", "usage": {"input_tokens": 1, "output_tokens": 1}}
+
+    async def synthesize(text, style, uid):
+        tts_calls.append(text)
+        return b"A" * 100
+
+    os.environ["OLLENYA_DEVICE_ONLY_ENABLED"] = "1"
+    await ws_mod.handle_device_ws(FakeWS(), stream_generate=stream_generate,
+                                  synthesize=synthesize, resolve_uid=resolve_uid)
+    kinds = [json.loads(s).get("type") for s in sent]
+    assert "ai_text_final" in kinds
+    assert "audio_chunk" not in kinds and "audio_end" not in kinds
+    assert tts_calls == []
+    assert seen_packets and "text_only" not in seen_packets[0]

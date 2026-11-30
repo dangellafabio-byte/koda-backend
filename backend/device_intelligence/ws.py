@@ -106,6 +106,8 @@ async def handle_device_ws(
         await ws.close(code=1002)
         return
 
+    # RC15 — modalità scritta: opzione di trasporto, non parte del packet.
+    text_only = bool(isinstance(msg, dict) and msg.pop("text_only", False))
     try:
         packet = validate(msg)
     except Exception as e:
@@ -162,7 +164,8 @@ async def handle_device_ws(
     final_text = "".join(full_text_parts)
     audio_bytes = None
     try:
-        audio_bytes = await synthesize(text=final_text, style=packet.get("style", ""), uid=uid)
+        if not text_only:
+            audio_bytes = await synthesize(text=final_text, style=packet.get("style", ""), uid=uid)
     except Exception as e:
         log.warning("[device.ws] synthesize failed uid=%s: %s", uid, e)
     if audio_bytes:

@@ -392,6 +392,33 @@ function detectCloseSessionClientSide(text: string | null | undefined): boolean 
 
 export default function Taccuino() {
   const { beginTurn: beginLocalMemoryTurn, deviceText, deviceVoice, converseOnDevice, memoryStore: localMemoryStore, account: localMemoryAccount } = useLocalMemory();
+  // RC15 — cronologia locale SQLCipher (PTT/HF/scritto via Device
+  // Intelligence): il server non la conserva, quindi la uniamo alla
+  // timeline per ritrovarla in chat dopo il riavvio.
+  const localHistoryRef = useRef<TimelineEntry[]>([]);
+  const localStoreRef = useRef(localMemoryStore);
+  localStoreRef.current = localMemoryStore;
+  const refreshLocalHistory = async () => {
+    const store = localStoreRef.current;
+    if (!store) return;
+    try {
+      const rows = await store.recentTurns(100);
+      localHistoryRef.current = rows.map(r => ({
+        id: `local-hist-${r.ts}-${r.role}`,
+        role: r.role === "assistant" ? "ai" : "user",
+        text: r.text,
+        timestamp: new Date(r.ts).toISOString(),
+      } as TimelineEntry));
+    } catch {}
+  };
+  const withLocalHistory = (list: TimelineEntry[]): TimelineEntry[] => {
+    const local = localHistoryRef.current;
+    if (!local.length) return list;
+    const seen = new Set(list.map(e => `${e.role}|${(e.text || "").trim()}`));
+    const extra = local.filter(e => !seen.has(`${e.role}|${(e.text || "").trim()}`));
+    if (!extra.length) return list;
+    return [...list, ...extra].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+  };
   // === v64.14 PROFILING — conta render del root e attiva FPS monitor
   // (attivi solo con EXPO_PUBLIC_KODA_PERF_DIAG=1)
   useRenderCounter("KODA_PERF_ROOT");
@@ -2030,7 +2057,7 @@ export default function Taccuino() {
         try {
           const t = await withTimeout(api.getTimeline(200), 5000);
           if (cancelled) return;
-          setTimeline(t);
+          setTimeline(withLocalHistory(t));
           // CACHE: salva la timeline aggiornata (esclude entries fortezza)
           saveTimelineCache(t).catch(() => {});
           return; // success
@@ -2214,7 +2241,8 @@ export default function Taccuino() {
           try {
             const tl = await api.getTimeline(200);
             if (Array.isArray(tl) && tl.length > 0) {
-              setTimeline(tl);
+              await refreshLocalHistory();
+              setTimeline(withLocalHistory(tl));
             }
           } catch (e) {
             console.warn("[resume] timeline refresh failed:", e);
@@ -3099,6 +3127,18 @@ export default function Taccuino() {
     showOnboarding, showColorIntro, status,
   ]);
 
+  // RC15 — carica la cronologia locale quando SQLCipher è pronto.
+  useEffect(() => {
+    if (!localMemoryStore || confessionalMode) return;
+    let cancelled = false;
+    refreshLocalHistory().then(() => {
+      if (cancelled) return;
+      setTimeline(prev => withLocalHistory(prev));
+    }).catch(() => {});
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [localMemoryStore, confessionalMode]);
+
   const sendText = useCallback(
     async (text: string, opts?: { fromText?: boolean }) => {
       // === #9 LATENCY TRACE (2026-06-22 v8) ===
@@ -3199,6 +3239,50 @@ export default function Taccuino() {
         // Funziona sia in normale che in confessionale-soft (ephemeral).
         // Sealed/cifrato passa per il branch sopra (mai per qui).
         const privateVoice = !fromText && deviceVoice && !confessionalMode;
+        // === RC15 — modalità SCRITTA sullo stesso percorso privato ===========
+        // Device Intelligence + memoria SQCipher locale, come PTT/HF. Il
+        // server genera solo il testo (text_only: niente voce) e non salva
+        // nulla. Sostituisce /api/converse che scriveva la timeline remota.
+        if (fromText && isDeviceIntelligenceActive() && localMemoryStore && localMemoryAccount && !confessionalMode) {
+          let aiId: string | null = null;
+          let diError: string | null = null;
+          await runDeviceIntelligenceTurn({
+            mode: "ptt",
+            account: localMemoryAccount,
+            memoryStore: localMemoryStore,
+            textOverride: txt,
+            textOnly: true,
+            historyMode: "text",
+            ephemeral: false,
+            callbacks: {
+              onTextDelta: (delta) => {
+                if (!aiId) {
+                  aiId = `ai-di-text-${Date.now()}`;
+                  const entry: TimelineEntry = { id: aiId, role: "ai", text: delta, timestamp: new Date().toISOString() };
+                  setTimeline(prev => [...prev, entry]);
+                } else {
+                  const id = aiId;
+                  setTimeline(prev => prev.map(e => e.id === id ? { ...e, text: (e.text || "") + delta } : e));
+                }
+              },
+              onTextFinal: (finalText, usage) => {
+                if (aiId) {
+                  const id = aiId;
+                  setTimeline(prev => prev.map(e => e.id === id ? { ...e, text: finalText } : e));
+                } else if (finalText) {
+                  const entry: TimelineEntry = { id: `ai-di-text-${Date.now()}`, role: "ai", text: finalText, timestamp: new Date().toISOString() };
+                  setTimeline(prev => [...prev, entry]);
+                }
+                observeLocalMemory(txt);
+                console.log(`[OLLENYA_DI_TEXT] text_final in=${usage.input_tokens} out=${usage.output_tokens}`);
+              },
+              onError: (msg) => { diError = msg; },
+            },
+          });
+          if (diError && !aiId) setError("Ollenya non è raggiungibile in questo momento. Riprova.");
+          setStatus("idle");
+          return;
+        }
         const useFastPath = !privateVoice && !fromText && (profile?.settings.voice_response !== false);
         if (useFastPath) {
           try {
@@ -3546,7 +3630,7 @@ export default function Taccuino() {
         setTimeline((prev) => prev.filter((e) => e.id !== optimistic.id));
       }
     },
-    [speakIfEnabled, runActions, profile, beginLocalMemoryTurn, deviceText, deviceVoice, converseOnDevice]
+    [speakIfEnabled, runActions, profile, beginLocalMemoryTurn, deviceText, deviceVoice, converseOnDevice, localMemoryStore, localMemoryAccount, confessionalMode]
   );
 
   // === CODA CONSAPEVOLE ===
@@ -3792,6 +3876,7 @@ export default function Taccuino() {
             memoryStore: localMemoryStore,
             recentTurns,
             ephemeral: false,
+            historyMode: autoEndpoint ? "hands-free" : "ptt",
             stopController,
             callbacks: {
               onSttFinal: (text) => {
@@ -3832,6 +3917,8 @@ export default function Taccuino() {
                     : e));
                 }
                 console.log(`[OLLENYA_DI_18.3] text_final in=${usage.input_tokens} out=${usage.output_tokens} text_len=${text.length}`);
+                // RC15: memoria locale anche in PTT/HF (prima solo legacy).
+                if (localFinalText) observeLocalMemory(localFinalText);
               },
               onAudioChunk: (_mime, base64) => {
                 diAudioParts.push(base64);
@@ -6263,7 +6350,8 @@ export default function Taccuino() {
       // Rollback se il delete fallisce: ricarica timeline
       try {
         const tl = await api.getTimeline(200);
-        setTimeline(tl);
+        await refreshLocalHistory();
+        setTimeline(withLocalHistory(tl));
       } catch {}
     }
   }, [profile?.id]);

@@ -27,6 +27,8 @@ import {runOfflineSttSession, type RunSttMode, type SttResult, type SttStopContr
 import {analyzeLocal, type ConversationTurn} from './localIntelligence';
 import {readUserPreferences, recallImproved} from './userPreferencesStore';
 import {deviceCounters} from './counters';
+import {loadContinuity, type Continuity} from './conversationHistory';
+import type {HistoryTurn} from '../../lib/localMemory/memoryStore';
 
 export interface DIRunArgs {
   mode: RunSttMode;
@@ -49,6 +51,10 @@ export interface DIRunArgs {
   };
   /** Timeout totale della fase STT (ms). Default 45s. */
   sttTimeoutMs?: number;
+  /** RC15: modalità scritta → il server non sintetizza la voce. */
+  textOnly?: boolean;
+  /** RC15: modalità registrata nella cronologia locale. */
+  historyMode?: 'text' | 'ptt' | 'hands-free';
 }
 
 export async function runDeviceIntelligenceTurn(args: DIRunArgs): Promise<void> {
@@ -114,6 +120,13 @@ export async function runDeviceIntelligenceTurn(args: DIRunArgs): Promise<void> 
       memories = [];
     }
   }
+  // RC15 — continuità: cronologia SQLCipher (sopravvive al riavvio) +
+  // frasi pertinenti di settimane/mesi fa, scelte sul telefono.
+  let continuity: Continuity = {recent: [], lines: []};
+  if (!args.ephemeral) {
+    try { continuity = await loadContinuity(args.memoryStore, sttResult.text); } catch {}
+  }
+  const recentTurns = continuity.recent.length ? continuity.recent : args.recentTurns;
 
   // ---------------------- 4. analyzeLocal potenziato ----------------------
   const voice: Voice = {};
@@ -124,7 +137,7 @@ export async function runDeviceIntelligenceTurn(args: DIRunArgs): Promise<void> 
     }
   }
   const analysis = analyzeLocal(sttResult.text, voice, {
-    recentTurns: args.recentTurns,
+    recentTurns,
     relevantMemories: memories,
     userPreferences: {
       tono: preferences.tono,
@@ -142,7 +155,8 @@ export async function runDeviceIntelligenceTurn(args: DIRunArgs): Promise<void> 
   const baselinePacket = await prepare(sttResult.text, voice, store, tokenizer);
   const packet: Packet = {
     ...baselinePacket,
-    context: memories.slice(0, 8),       // override: ricordi migliorati
+    // override: ricordi strutturati (max 5) + continuità (max 3), max 8 totali
+    context: [...memories.slice(0, 8 - Math.min(3, continuity.lines.length)), ...continuity.lines.slice(-3)].slice(0, 8),
     intent: analysis.intent,              // override: classificatore potenziato
     style: analysis.style,                // override: istruzioni espressive
   };
@@ -162,36 +176,52 @@ export async function runDeviceIntelligenceTurn(args: DIRunArgs): Promise<void> 
   });
 
   // ---------------------- 6-7. Stream WS /device/converse-ws ----------------------
+  const userTs = Date.now();
+  const persistTurn = async (assistantText: string) => {
+    if (args.ephemeral) return;
+    try {
+      const mode = args.historyMode ?? (args.mode === 'hf' ? 'hands-free' : 'ptt');
+      const turns: HistoryTurn[] = [{ts: userTs, role: 'user', mode, text: sttResult.text}];
+      if (assistantText.trim()) turns.push({ts: Math.max(Date.now(), userTs + 1), role: 'assistant', mode, text: assistantText});
+      const bytes = await args.memoryStore.appendTurns(turns);
+      deviceCounters.recordWrites(turns.length, bytes);
+    } catch (e) {
+      console.warn(`[OLLENYA_DI_MEMORY] history write failed: ${e}`);
+    }
+  };
+
   await new Promise<void>((resolve) => {
     const session = openDeviceStream(packet, {
       onTextDelta: args.callbacks.onTextDelta,
-      onTextFinal: (text, usage) => {
+      onTextFinal: async (text, usage) => {
         const latency = Date.now() - t0;
         deviceCounters.recordTurn({
           input_tokens: usage.input_tokens,
           output_tokens: usage.output_tokens,
           latency_ms: latency,
         });
+        args.callbacks.onTextFinal?.(text, usage);
+        await persistTurn(text);
         try {
           const snap = deviceCounters.snapshot();
           const lat = deviceCounters.latencyStats();
-          // Linea diagnostica unica per turno: dimostra audio_upload=0,
-          // memory_writes=0 su 100% dei turni DI e riporta token + latenza.
+          // Linea diagnostica unica per turno: audio_upload=0, scritture
+          // locali reali (cronologia SQLCipher), token + latenza.
           console.log(
             `[OLLENYA_DI_METRICS] turn=${snap.turns} ` +
             `in_tok=${usage.input_tokens || 0} out_tok=${usage.output_tokens || 0} ` +
             `latency_ms=${latency} audio_upload_bytes=${snap.audio_upload_bytes} ` +
-            `memory_writes=${snap.memory_writes} memory_reads=${snap.memory_reads} ` +
+            `memory_writes=${snap.memory_writes} memory_bytes_written=${snap.memory_bytes_written} ` +
+            `memory_reads=${snap.memory_reads} context=${packet.context.length} ` +
             `p50=${lat.p50_ms} p95=${lat.p95_ms}`
           );
         } catch {}
-        args.callbacks.onTextFinal?.(text, usage);
       },
       onAudioChunk: args.callbacks.onAudioChunk,
       onAudioEnd: args.callbacks.onAudioEnd,
       onError: (m) => { args.callbacks.onError?.(m); resolve(); },
       onClose: (r) => { args.callbacks.onClose?.(r); resolve(); },
-    });
+    }, {textOnly: !!args.textOnly});
     // Se chiuso subito (es. token scaduto) risolviamo comunque
     setTimeout(() => { if (session.closed) resolve(); }, 100);
   });

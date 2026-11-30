@@ -22,3 +22,14 @@ Fonte: codice in /app (commit 503fc421 + RC15 TTS locale non pubblicato), log Ra
 3. Portare la modalità scritta sullo stesso percorso Device Intelligence (oggi `/api/converse` scrive la timeline sul server).
 4. Contatore `memory_writes` reale (oggi fisso a 0).
 5. Voce: Inworld TTS in DI quando il selettore è attivo (RC15, pronto, da pubblicare su Railway con consenso).
+
+## RC15 — interventi eseguiti (2026-11-30, autorizzati)
+- Voce: Inworld TTS anche in PTT/HF quando il selettore A/B è attivo; ElevenLabs riserva. Railway deployment 209f2186 (rollback aa70fcae).
+- Server: opzione di trasporto `text_only` sul WS DI (modalità scritta, niente sintesi). Railway deployment 2832e9f5 (rollback 209f2186).
+- Cronologia integrale: tabella `local_turns` nello stesso DB SQLCipher, separata da `local_facts` (ricordi strutturati). Cancellata con eraseAccount. NB: il backup cifrato esistente copre solo i ricordi strutturati, non la cronologia.
+- Continuità: per ogni turno il telefono invia al massimo 3 righe di continuità (filo degli ultimi 6 turni + max 2 frasi DELL'UTENTE pertinenti di settimane/mesi fa) + ricordi strutturati, totale max 8. Le risposte del modello non diventano mai ricordi.
+- Ricordi: dichiarazioni esplicite dell'utente (motore italiano locale, evidenza nella frase, parole d'incertezza escluse) salvate in silenzio; proposte incerte (motore Apple) restano in attesa nella pagina Ricordi, nessun popup.
+- PTT/HF: observeLocalMemory collegato al percorso DI. Scrittura: stesso percorso DI (non più /api/converse → taccuino_timeline). La chat mostra la cronologia locale dopo il riavvio.
+- memory_writes reale (turni + ricordi salvati) e memory_bytes_written nel log OLLENYA_DI_METRICS.
+- Test: rc15-memory-regression 20/20 (SQLite reale, NON cifratura), rc6–rc11 87/87, backend DI 34/34, export iOS/Android OK.
+- Non verificato: cifratura SQLCipher reale, comportamento su telefono, conservazione dati presso Inworld/Anthropic (dipende dai loro contratti, non dal codice).

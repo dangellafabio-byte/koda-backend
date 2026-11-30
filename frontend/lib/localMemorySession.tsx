@@ -12,6 +12,8 @@ import { bindLocalObservation } from './localMemory/memoryDispatch';
 import { prepareImportPreview, type ImportPreview } from './localMemory/memoryMigration';
 import { localItalianEngine } from './localMemory/memoryLocalItalian';
 import { conversationEngine } from './localMemory/memoryApple';
+import { stageProfile } from './localMemory/memoryProfile';
+import { deviceCounters } from '../src/deviceIntelligence/counters';
 
 import {createBackup} from './localMemory/memoryBackup';
 import {portableCrypto, maxBackupFileBytes} from './localMemoryPortable';
@@ -117,14 +119,32 @@ export function LocalMemoryProvider({children}: {children: React.ReactNode}) {
     if (ephemeral || !session || !isCurrent(session)) return noop;
     return bindLocalObservation(() => isCurrent(session), text => {
       const turn: Turn = {account: session.account, id: '', mode, ephemeral: false, text};
-      void session.memory.proposals(turn).then(changes => {
+      void (async () => {
+        // RC15 — dichiarazioni esplicite dell'utente ("abito a Torino",
+        // "il mio gatto si chiama Leo"): salvate in silenzio, senza
+        // interrompere la conversazione. Correggibili/eliminabili dalla
+        // pagina Ricordi. Mai da testo generato dal modello.
+        try {
+          const facts = await session.handle.store.list();
+          const explicit = stageProfile(await localItalianEngine.propose({utterance: text, context: []}), text, facts, false);
+          if (explicit.length && isCurrent(session)) {
+            await session.handle.store.applyApprovedChanges(explicit.map(c => ({...c, confirmed: true})));
+            deviceCounters.recordWrites(explicit.length, explicit.reduce((n, c) => n + (c.value?.length ?? 0), 0));
+            const next = await session.handle.store.list();
+            if (isCurrent(session)) setSnapshot(current => current?.session === session ? {...current, facts: next} : current);
+            return;
+          }
+        } catch {}
+        // Proposte incerte (motore Apple): restano in attesa nella pagina
+        // Ricordi, nessun popup durante il dialogo.
+        const changes = await session.memory.proposals(turn);
         if (!changes.length || !isCurrent(session)) return;
         setSnapshot(current => {
           if (!current || current.session !== session || !isCurrent(session)) return current;
           const keys = new Set(changes.map(change => change.key));
           return {...current, pending: [...changes, ...current.pending.filter(c => !keys.has(c.key))].slice(0, 12)};
         });
-      });
+      })();
     });
   }, [isCurrent]);
 
