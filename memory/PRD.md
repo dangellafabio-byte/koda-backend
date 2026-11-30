@@ -65,3 +65,8 @@ App Ollenya (iOS/Android, Expo + FastAPI + MongoDB + Railway) di supporto emotiv
 - thinking su onSttFinal; vibrazione PTT press/release e tap HF; prompt DI brevità 1-2 frasi + max_tokens 260.
 - Railway backend deployment aa70fcae SUCCESS (rollback: 5a95769c, poi 2d59b917).
 - Frontend RC13 richiede Publish + nuova build.
+
+## RC14 (2026-11-30) — 503fc421
+- RC13 validato su iPhone (thinking immediato, risposte brevi 84-140 car.).
+- Swipe dall'eclissi con HF OFF: entro 600ms, dx>30pt prevalente → stop PTT (swipe_to_page) e scrollTo pagina scrittura.
+- Test 87/87, export iOS/Android OK. Serve Publish + build.
