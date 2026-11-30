@@ -53,3 +53,9 @@ App Ollenya (iOS/Android, Expo + FastAPI + MongoDB + Railway) di supporto emotiv
 - PTT ora su onTouchStart/onTouchEnd/onTouchCancel del contenitore orb; stop reason finger_release(touch_end) | system_cancel(touch_cancel).
 - Pager: scrollEnabled/canCancelContentTouches = !pttHolding (prima canCancelContentTouches=false bloccava lo swipe quasi ovunque).
 - Test 87/87, export iOS/Android OK, tsc baseline 24.
+
+## Railway backend aggiornato (2026-11-30, con consenso utente)
+- Causa ws 1006: Railway koda-backend (deploy da GitHub main f1871da1) non aveva /api/device/*.
+- railway up da /tmp/railway-stage (Dockerfile+railway.toml+backend senza .env), deployment 5a95769c-724f-413d-87c2-072f8e8ea438 SUCCESS.
+- Rollback: deployment precedente 2d59b917-f813-4be6-a2c9-e6b70709716f (Redeploy dal pannello Railway).
+- Attenzione: un push su GitHub main ridistribuisce il backend vecchio.
