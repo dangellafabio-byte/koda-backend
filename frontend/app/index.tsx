@@ -614,14 +614,14 @@ export default function Taccuino() {
   // in realtà erano dentro. Ora l'unica fonte di verità è QUI SOPRA.
   const OLLENYA_BUILD_SHORT_TAG = Platform.OS === "android"
     ? "build-v70.28-di-18.3-rc14-android"
-    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.29-di-18.3-rc16-testmemoria" : "build-v70.29-di-18.3-rc16-standard");
+    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.29-di-18.3-rc16-1-testmemoria" : "build-v70.29-di-18.3-rc16-1-standard");
   const OLLENYA_BUILD_DATE = "2026-11-29";
   useEffect(() => {
     // RC11 — identità del bundle realmente in esecuzione (embedded vs OTA).
     try {
       const extra = (Constants.expoConfig?.extra as any) || {};
       console.log(
-        `[OLLENYA_BUNDLE] rc=RC16 tag=${OLLENYA_BUILD_SHORT_TAG} ` +
+        `[OLLENYA_BUNDLE] rc=RC16.1 tag=${OLLENYA_BUILD_SHORT_TAG} ` +
         `app_version=${Constants.expoConfig?.version ?? "?"} ` +
         `runtime=${Updates.runtimeVersion ?? Constants.expoConfig?.runtimeVersion ?? "?"} ` +
         `channel=${Updates.channel ?? "?"} ` +
@@ -5410,14 +5410,14 @@ export default function Taccuino() {
   // (il pager resta bloccato durante la pressione, quindi lo scroll
   // nativo non può partire da solo). Dopo 600 ms il dito può muoversi
   // liberamente senza interrompere il PTT.
-  // RC16 — PTT SOLO DOPO 1 SECONDO DI PRESSIONE FERMA (richiesta Fabio
+  // RC16.1 — PTT SOLO DOPO 500 ms DI PRESSIONE FERMA (era 1 s; i log mostrano swipe riconosciuti entro 15–400 ms) (richiesta Fabio
   // 30/11). Prima del secondo il tocco è "neutro": niente vibrazione,
   // niente registrazione, pager libero → lo scorrimento è nativo e pulito.
   // Se il dito si muove (>12 pt) o la ScrollView prende il gesto
   // (touch_cancel / onScrollBeginDrag) l'attesa si annulla. Allo scadere
   // del secondo: vibrazione, pager bloccato, registrazione. Dopo l'armo il
   // dito può muoversi senza interrompere il PTT; fine SOLO al rilascio.
-  const PTT_ARM_MS = 1000;
+  const PTT_ARM_MS = 500;
   const PTT_ARM_SLOP = 12;
   const pttArmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pttArmedRef = useRef(false);
