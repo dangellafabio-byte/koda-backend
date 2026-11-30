@@ -59,3 +59,9 @@ App Ollenya (iOS/Android, Expo + FastAPI + MongoDB + Railway) di supporto emotiv
 - railway up da /tmp/railway-stage (Dockerfile+railway.toml+backend senza .env), deployment 5a95769c-724f-413d-87c2-072f8e8ea438 SUCCESS.
 - Rollback: deployment precedente 2d59b917-f813-4be6-a2c9-e6b70709716f (Redeploy dal pannello Railway).
 - Attenzione: un push su GitHub main ridistribuisce il backend vecchio.
+
+## RC13 (2026-11-30) — 5bcfa585
+- PTT RC12 validato su iPhone (rilascio fisico, trascrizioni, risposte DI ok).
+- thinking su onSttFinal; vibrazione PTT press/release e tap HF; prompt DI brevità 1-2 frasi + max_tokens 260.
+- Railway backend deployment aa70fcae SUCCESS (rollback: 5a95769c, poi 2d59b917).
+- Frontend RC13 richiede Publish + nuova build.
