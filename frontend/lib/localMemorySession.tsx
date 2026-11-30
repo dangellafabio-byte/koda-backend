@@ -130,6 +130,7 @@ export function LocalMemoryProvider({children}: {children: React.ReactNode}) {
           if (explicit.length && isCurrent(session)) {
             await session.handle.store.applyApprovedChanges(explicit.map(c => ({...c, confirmed: true})));
             deviceCounters.recordWrites(explicit.length, explicit.reduce((n, c) => n + (c.value?.length ?? 0), 0));
+            console.log(`[OLLENYA_MEMORY] ricordi salvati sul telefono n=${explicit.length} chiavi=${explicit.map(c => c.key.split('.').slice(0, 2).join('.')).join(',')}`);
             const next = await session.handle.store.list();
             if (isCurrent(session)) setSnapshot(current => current?.session === session ? {...current, facts: next} : current);
             return;
