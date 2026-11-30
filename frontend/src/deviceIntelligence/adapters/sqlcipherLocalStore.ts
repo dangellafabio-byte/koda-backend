@@ -23,6 +23,14 @@ import type {Fact, Change} from '../../../lib/localMemory/memoryCore';
 
 const TURN_KEY_PREFIX = 'turn:';
 const MAX_SEARCH_POOL = 200;
+const TOPICS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\b(?:famiglia|familiari|parenti|figli[aeo]?|bambin[aio]|compagn[ao]|moglie|marito|fidanzat[ao]|sorell[ae]|fratell[io]|mamma|madre|pap[aà]|padre|genitori|nonn[aio]|suocer[ao])\b/u, 'family.'],
+  [/\b(?:lavoro|lavori|mestiere|professione|ufficio)\b/u, 'work.'],
+  [/\b(?:cane|gatt[ao]|animal[ei]|cagnolin[ao])\b/u, 'pet.'],
+  [/\b(?:mi piace|piacciono|gusti|preferisco|passioni|hobby)\b/u, 'likes.'],
+  [/\b(?:come mi chiamo|il mio nome|quanti anni ho|chi sono)\b/u, 'identity.'],
+  [/\b(?:dove abito|dove vivo|casa mia|la mia citt[aà])\b/u, 'home.'],
+];
 
 function factToMemory(fact: Fact): Memory {
   return {
@@ -57,14 +65,25 @@ export function createSqlcipherLocalStore(args: {
       //    formattata: la convertiamo in un elenco di Memory estraendo i
       //    fatti referenziati dal pool.
       let selected: Fact[] = [];
+      // 0) RC16.3 — richiamo per argomento: "ti ricordi della mia famiglia?"
+      //    non condivide parole con "Ha una bambina piccola", ma l'argomento
+      //    sì. Si scelgono i ricordi della categoria, più recenti prima.
+      const nq = query.toLocaleLowerCase('it');
+      const cats = TOPICS.filter(([re]) => re.test(nq)).map(([, prefix]) => prefix);
+      if (cats.length) {
+        selected = facts
+          .filter(f => !f.deleted && cats.some(p => f.key.startsWith(p)))
+          .sort((a, b) => b.revision - a.revision)
+          .slice(0, limit);
+      }
       try {
-        const recallText = recall(facts, query, {
+        const recallText = selected.length >= limit ? '' : recall(facts, query, {
           ephemeral: args.isEphemeral ? args.isEphemeral() : false,
           maxFacts: limit,
           maxBytes: 4000,
         });
         if (recallText) {
-          selected = facts.filter(f => recallText.includes(f.value)).slice(0, limit);
+          selected = [...selected, ...facts.filter(f => !selected.includes(f) && recallText.includes(f.value))].slice(0, limit);
         }
       } catch {/* fall back to lexical */}
       // 2) Baseline lessicale del kit (rank) sui fatti non già scelti.

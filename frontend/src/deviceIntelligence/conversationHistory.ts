@@ -18,6 +18,8 @@ const PAST_SCAN = 2000;
 const PAST_MAX = 2;
 const PAST_MIN_SCORE = 0.34;
 const LINE_MAX = 160;
+// Parole di conversazione che non indicano l'argomento ("ciao, ti ricordi…").
+const FILLER = new Set(['ciao', 'ricordi', 'ricorda', 'ricordare', 'ricordo', 'sai', 'dimmi', 'parlare', 'parlarti', 'parlato', 'detto', 'ancora', 'volevo', 'vorrei', 'senti', 'guarda', 'allora', 'ollenya', 'cosa', 'qualcosa']);
 
 const clip = (s: string, n = LINE_MAX) => {
   const t = s.replace(/\s+/g, ' ').trim();
@@ -44,7 +46,7 @@ export async function loadContinuity(store: MemoryStore, text: string, now = Dat
   const recent: ConversationTurn[] = recentRows.map(r => ({role: r.role, text: r.text, ts: r.ts}));
   const lines: string[] = [];
 
-  const q = normalizeIt(text);
+  const q = normalizeIt(text).split(/\s+/).filter(w => w && !FILLER.has(w)).join(' ');
   if (q) {
     const before = recentRows.length ? recentRows[0].ts : now;
     const past = await store.pastUserTurns(before, PAST_SCAN);
