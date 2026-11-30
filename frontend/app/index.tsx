@@ -586,15 +586,15 @@ export default function Taccuino() {
   // buildtag → l'utente pensava che la build non contenesse i fix mentre
   // in realtà erano dentro. Ora l'unica fonte di verità è QUI SOPRA.
   const OLLENYA_BUILD_SHORT_TAG = Platform.OS === "android"
-    ? "build-v70.27-di-18.3-rc13-android"
-    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.27-di-18.3-rc13-testmemoria" : "build-v70.27-di-18.3-rc13-standard");
+    ? "build-v70.28-di-18.3-rc14-android"
+    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.28-di-18.3-rc14-testmemoria" : "build-v70.28-di-18.3-rc14-standard");
   const OLLENYA_BUILD_DATE = "2026-11-29";
   useEffect(() => {
     // RC11 — identità del bundle realmente in esecuzione (embedded vs OTA).
     try {
       const extra = (Constants.expoConfig?.extra as any) || {};
       console.log(
-        `[OLLENYA_BUNDLE] rc=RC13 tag=${OLLENYA_BUILD_SHORT_TAG} ` +
+        `[OLLENYA_BUNDLE] rc=RC14 tag=${OLLENYA_BUILD_SHORT_TAG} ` +
         `app_version=${Constants.expoConfig?.version ?? "?"} ` +
         `runtime=${Updates.runtimeVersion ?? Constants.expoConfig?.runtimeVersion ?? "?"} ` +
         `channel=${Updates.channel ?? "?"} ` +
@@ -609,7 +609,7 @@ export default function Taccuino() {
   }, []);
   useEffect(() => {
     console.log(
-      `[OLLENYA_BUILDTAG] ${OLLENYA_BUILD_SHORT_TAG} v18.3-rc13+device-intelligence+memory-firewall+sqlcipher+acoustic-safe+ptt-di+audio-continuity+diag-manual-only+ptt-stable-gesture+no-speech-classification build=${OLLENYA_BUILD_DATE} ` +
+      `[OLLENYA_BUILDTAG] ${OLLENYA_BUILD_SHORT_TAG} v18.3-rc14+device-intelligence+memory-firewall+sqlcipher+acoustic-safe+ptt-di+audio-continuity+diag-manual-only+ptt-stable-gesture+no-speech-classification build=${OLLENYA_BUILD_DATE} ` +
         `verbose=${OLLENYA_DEBUG_VERBOSE} ` +
         `features=DI_18_3_RC6,MEMORY_FIREWALL_CLIENT,STT_ON_DEVICE_STRICT,ACOUSTIC_IOS_INSTALLTAP,ACOUSTIC_ANDROID_DERIVED,SQLCIPHER_LOCAL_MEMORY,DEVICE_ONLY_HEADER,HF_DI_SWITCH,PTT_DI_SWITCH_FULL,AUDIO_SINGLE_PLAYER,BARGE_IN,DIAG_MANUAL_ONLY_NO_AUTORUN,PTT_SCROLL_NO_RERENDER,PTT_HOLD_GUARD_250MS,PTT_LONGPRESS_NEUTRALIZED,STT_WAIT_FINAL_2S,NO_SPEECH_CLASSIFIED,HF_ERROR_BACKOFF_V18_3,ELEVENLABS_ROTATED,INWORLD_ROTATED,EMERGENT_LLM_ROTATED,MONGO_USER_ROTATED,DEEPGRAM_REMOVED${OLLENYA_DEBUG_VERBOSE ? ",BYPASS,TTS_LOOP,TTS_STOP" : ""}`
     );
@@ -5315,10 +5315,35 @@ export default function Taccuino() {
   // pager orizzontale è bloccato, così un piccolo movimento del dito non
   // può trasformarsi in scroll e annullare il tocco.
   const pttTouchIdRef = useRef<any>(null);
+  const pttTouchStartRef = useRef<{ x: number; y: number; t: number }>({ x: 0, y: 0, t: 0 });
+  // RC14: swipe orizzontale che parte dall'eclissi (HF OFF) → non è PTT
+  // ma cambio pagina. Entro 600 ms dal tocco, uno spostamento orizzontale
+  // netto (>30 pt, prevalente sul verticale) annulla la registrazione
+  // appena avviata e porta il pager alla pagina scrittura via codice
+  // (il pager resta bloccato durante la pressione, quindi lo scroll
+  // nativo non può partire da solo). Dopo 600 ms il dito può muoversi
+  // liberamente senza interrompere il PTT.
+  const onOrbTouchMove = (e: any) => {
+    if (pttTouchIdRef.current === null) return;
+    const s = pttTouchStartRef.current;
+    if (Date.now() - s.t > 600) return;
+    const dx = (e?.nativeEvent?.pageX ?? s.x) - s.x;
+    const dy = (e?.nativeEvent?.pageY ?? s.y) - s.y;
+    if (Math.abs(dx) < 30 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+    pttTouchIdRef.current = null;
+    setPttHolding(false);
+    onBigButtonPressOut("swipe_to_page");
+    console.log(`[OLLENYA_PTT_DIAG] swipe on orb dx=${Math.round(dx)} → page change`);
+    if (dx < 0) {
+      try { pagerRef.current?.scrollTo({ x: windowWidth, animated: true }); } catch {}
+      setViewMode("reading");
+    }
+  };
   const onOrbTouchStart = (e: any) => {
     if (handsFreeRef.current || isFreeGate()) return;
     if (pttTouchIdRef.current !== null) return;
     pttTouchIdRef.current = e?.nativeEvent?.identifier ?? 0;
+    pttTouchStartRef.current = { x: e?.nativeEvent?.pageX ?? 0, y: e?.nativeEvent?.pageY ?? 0, t: Date.now() };
     console.log(`[OLLENYA_PTT_DIAG] touch_start id=${pttTouchIdRef.current}`);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     setPttHolding(true);
@@ -7842,6 +7867,7 @@ export default function Taccuino() {
               <>
                 <View
                   onTouchStart={onOrbTouchStart}
+                  onTouchMove={onOrbTouchMove}
                   onTouchEnd={(e) => onOrbTouchFinish(e, "touch_end")}
                   onTouchCancel={(e) => onOrbTouchFinish(e, "touch_cancel")}
                 >
