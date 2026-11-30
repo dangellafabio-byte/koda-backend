@@ -614,14 +614,14 @@ export default function Taccuino() {
   // in realtà erano dentro. Ora l'unica fonte di verità è QUI SOPRA.
   const OLLENYA_BUILD_SHORT_TAG = Platform.OS === "android"
     ? "build-v70.28-di-18.3-rc14-android"
-    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.28-di-18.3-rc14-testmemoria" : "build-v70.28-di-18.3-rc14-standard");
+    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.29-di-18.3-rc16-testmemoria" : "build-v70.29-di-18.3-rc16-standard");
   const OLLENYA_BUILD_DATE = "2026-11-29";
   useEffect(() => {
     // RC11 — identità del bundle realmente in esecuzione (embedded vs OTA).
     try {
       const extra = (Constants.expoConfig?.extra as any) || {};
       console.log(
-        `[OLLENYA_BUNDLE] rc=RC14 tag=${OLLENYA_BUILD_SHORT_TAG} ` +
+        `[OLLENYA_BUNDLE] rc=RC16 tag=${OLLENYA_BUILD_SHORT_TAG} ` +
         `app_version=${Constants.expoConfig?.version ?? "?"} ` +
         `runtime=${Updates.runtimeVersion ?? Constants.expoConfig?.runtimeVersion ?? "?"} ` +
         `channel=${Updates.channel ?? "?"} ` +
@@ -5410,20 +5410,43 @@ export default function Taccuino() {
   // (il pager resta bloccato durante la pressione, quindi lo scroll
   // nativo non può partire da solo). Dopo 600 ms il dito può muoversi
   // liberamente senza interrompere il PTT.
+  // RC16 — PTT SOLO DOPO 1 SECONDO DI PRESSIONE FERMA (richiesta Fabio
+  // 30/11). Prima del secondo il tocco è "neutro": niente vibrazione,
+  // niente registrazione, pager libero → lo scorrimento è nativo e pulito.
+  // Se il dito si muove (>12 pt) o la ScrollView prende il gesto
+  // (touch_cancel / onScrollBeginDrag) l'attesa si annulla. Allo scadere
+  // del secondo: vibrazione, pager bloccato, registrazione. Dopo l'armo il
+  // dito può muoversi senza interrompere il PTT; fine SOLO al rilascio.
+  const PTT_ARM_MS = 1000;
+  const PTT_ARM_SLOP = 12;
+  const pttArmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pttArmedRef = useRef(false);
+  const pagerDragAtRef = useRef(0);
+  const cancelPttArming = (reason: string) => {
+    if (pttArmTimerRef.current) {
+      clearTimeout(pttArmTimerRef.current);
+      pttArmTimerRef.current = null;
+      console.log(`[OLLENYA_PTT_DIAG] arming cancelled (${reason}) — nessun PTT`);
+    }
+    if (!pttArmedRef.current) pttTouchIdRef.current = null;
+  };
   const onOrbTouchMove = (e: any) => {
-    if (pttTouchIdRef.current === null) return;
+    if (pttTouchIdRef.current === null || pttArmedRef.current) return;
     const s = pttTouchStartRef.current;
-    if (Date.now() - s.t > 600) return;
     const dx = (e?.nativeEvent?.pageX ?? s.x) - s.x;
     const dy = (e?.nativeEvent?.pageY ?? s.y) - s.y;
-    if (Math.abs(dx) < 30 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
-    pttTouchIdRef.current = null;
-    setPttHolding(false);
-    onBigButtonPressOut("swipe_to_page");
-    console.log(`[OLLENYA_PTT_DIAG] swipe on orb dx=${Math.round(dx)} → page change`);
-    if (dx < 0) {
-      try { pagerRef.current?.scrollTo({ x: windowWidth, animated: true }); } catch {}
-      setViewMode("reading");
+    if (Math.abs(dx) < PTT_ARM_SLOP && Math.abs(dy) < PTT_ARM_SLOP) return;
+    cancelPttArming(`move dx=${Math.round(dx)} dy=${Math.round(dy)}`);
+    // Riserva: se entro 200 ms la ScrollView non ha preso lo swipe
+    // orizzontale verso sinistra, porta noi il pager alla scrittura.
+    if (dx < 0 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+      const startedAt = Date.now();
+      setTimeout(() => {
+        if (pagerDragAtRef.current >= startedAt) return;
+        console.log(`[OLLENYA_PTT_DIAG] swipe on orb (fallback) → page change`);
+        try { pagerRef.current?.scrollTo({ x: windowWidth, animated: true }); } catch {}
+        setViewMode("reading");
+      }, 200);
     }
   };
   const onOrbTouchStart = (e: any) => {
@@ -5431,10 +5454,18 @@ export default function Taccuino() {
     if (pttTouchIdRef.current !== null) return;
     pttTouchIdRef.current = e?.nativeEvent?.identifier ?? 0;
     pttTouchStartRef.current = { x: e?.nativeEvent?.pageX ?? 0, y: e?.nativeEvent?.pageY ?? 0, t: Date.now() };
-    console.log(`[OLLENYA_PTT_DIAG] touch_start id=${pttTouchIdRef.current}`);
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    setPttHolding(true);
-    onBigButtonPressIn();
+    pttArmedRef.current = false;
+    console.log(`[OLLENYA_PTT_DIAG] touch_start id=${pttTouchIdRef.current} → attesa ${PTT_ARM_MS}ms`);
+    if (pttArmTimerRef.current) clearTimeout(pttArmTimerRef.current);
+    pttArmTimerRef.current = setTimeout(() => {
+      pttArmTimerRef.current = null;
+      if (pttTouchIdRef.current === null || handsFreeRef.current) return;
+      pttArmedRef.current = true;
+      console.log(`[OLLENYA_PTT_DIAG] armed after ${PTT_ARM_MS}ms hold → PTT`);
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+      setPttHolding(true);
+      onBigButtonPressIn();
+    }, PTT_ARM_MS);
   };
   const onOrbTouchFinish = (e: any, kind: "touch_end" | "touch_cancel") => {
     const id = pttTouchIdRef.current;
@@ -5443,7 +5474,12 @@ export default function Taccuino() {
     const remaining: any[] = e?.nativeEvent?.touches || [];
     const mine = changed.length === 0 || remaining.length === 0 || changed.some((t) => t?.identifier === id);
     if (!mine) return;
+    if (!pttArmedRef.current) {
+      cancelPttArming(kind === "touch_end" ? "tocco breve" : "scorrimento");
+      return;
+    }
     pttTouchIdRef.current = null;
+    pttArmedRef.current = false;
     if (kind === "touch_end") Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setPttHolding(false);
     onBigButtonPressOut(kind === "touch_end" ? "finger_release(touch_end)" : "system_cancel(touch_cancel)");
@@ -7881,6 +7917,8 @@ export default function Taccuino() {
         canCancelContentTouches={!pttHolding}
         delaysContentTouches={false}
         onScrollBeginDrag={() => {
+          cancelPttArming("pager drag");
+          pagerDragAtRef.current = Date.now();
           if (pttRecordingRef.current) {
             console.log(`[OLLENYA_PTT_DIAG] sid=${pttActiveSidRef.current} pager drag began during PTT hold`);
           }
