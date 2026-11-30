@@ -75,6 +75,7 @@ import {
 } from "../lib/localCache";
 import Constants from "expo-constants";
 import * as Updates from "expo-updates";
+import * as Haptics from "expo-haptics";
 // import { BUILD_VERSION, BUILD_NOTES } from "../lib/buildInfo";
 // ↑ Rimosso dall'UI Impostazioni pre-lancio (2026-07-24): il changelog
 //   tecnico non deve trapelare in produzione. buildInfo.ts resta come
@@ -585,15 +586,15 @@ export default function Taccuino() {
   // buildtag → l'utente pensava che la build non contenesse i fix mentre
   // in realtà erano dentro. Ora l'unica fonte di verità è QUI SOPRA.
   const OLLENYA_BUILD_SHORT_TAG = Platform.OS === "android"
-    ? "build-v70.26-di-18.3-rc12-android"
-    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.26-di-18.3-rc12-testmemoria" : "build-v70.26-di-18.3-rc12-standard");
+    ? "build-v70.27-di-18.3-rc13-android"
+    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.27-di-18.3-rc13-testmemoria" : "build-v70.27-di-18.3-rc13-standard");
   const OLLENYA_BUILD_DATE = "2026-11-29";
   useEffect(() => {
     // RC11 — identità del bundle realmente in esecuzione (embedded vs OTA).
     try {
       const extra = (Constants.expoConfig?.extra as any) || {};
       console.log(
-        `[OLLENYA_BUNDLE] rc=RC12 tag=${OLLENYA_BUILD_SHORT_TAG} ` +
+        `[OLLENYA_BUNDLE] rc=RC13 tag=${OLLENYA_BUILD_SHORT_TAG} ` +
         `app_version=${Constants.expoConfig?.version ?? "?"} ` +
         `runtime=${Updates.runtimeVersion ?? Constants.expoConfig?.runtimeVersion ?? "?"} ` +
         `channel=${Updates.channel ?? "?"} ` +
@@ -608,7 +609,7 @@ export default function Taccuino() {
   }, []);
   useEffect(() => {
     console.log(
-      `[OLLENYA_BUILDTAG] ${OLLENYA_BUILD_SHORT_TAG} v18.3-rc12+device-intelligence+memory-firewall+sqlcipher+acoustic-safe+ptt-di+audio-continuity+diag-manual-only+ptt-stable-gesture+no-speech-classification build=${OLLENYA_BUILD_DATE} ` +
+      `[OLLENYA_BUILDTAG] ${OLLENYA_BUILD_SHORT_TAG} v18.3-rc13+device-intelligence+memory-firewall+sqlcipher+acoustic-safe+ptt-di+audio-continuity+diag-manual-only+ptt-stable-gesture+no-speech-classification build=${OLLENYA_BUILD_DATE} ` +
         `verbose=${OLLENYA_DEBUG_VERBOSE} ` +
         `features=DI_18_3_RC6,MEMORY_FIREWALL_CLIENT,STT_ON_DEVICE_STRICT,ACOUSTIC_IOS_INSTALLTAP,ACOUSTIC_ANDROID_DERIVED,SQLCIPHER_LOCAL_MEMORY,DEVICE_ONLY_HEADER,HF_DI_SWITCH,PTT_DI_SWITCH_FULL,AUDIO_SINGLE_PLAYER,BARGE_IN,DIAG_MANUAL_ONLY_NO_AUTORUN,PTT_SCROLL_NO_RERENDER,PTT_HOLD_GUARD_250MS,PTT_LONGPRESS_NEUTRALIZED,STT_WAIT_FINAL_2S,NO_SPEECH_CLASSIFIED,HF_ERROR_BACKOFF_V18_3,ELEVENLABS_ROTATED,INWORLD_ROTATED,EMERGENT_LLM_ROTATED,MONGO_USER_ROTATED,DEEPGRAM_REMOVED${OLLENYA_DEBUG_VERBOSE ? ",BYPASS,TTS_LOOP,TTS_STOP" : ""}`
     );
@@ -3795,6 +3796,9 @@ export default function Taccuino() {
             callbacks: {
               onSttFinal: (text) => {
                 receivedText = true;
+                // RC13: frase acquisita → "thinking" subito (prima restava
+                // "recording" fino all'arrivo dell'audio, 3-9 s dopo).
+                if (text && text.trim()) setStatus("thinking", "onSttFinal");
                 // Aggiorna timeline con il trascritto reale (user bubble)
                 setTimeline(prev => prev.map(e => e.id === optimisticId
                   ? {...e, text}
@@ -5316,6 +5320,7 @@ export default function Taccuino() {
     if (pttTouchIdRef.current !== null) return;
     pttTouchIdRef.current = e?.nativeEvent?.identifier ?? 0;
     console.log(`[OLLENYA_PTT_DIAG] touch_start id=${pttTouchIdRef.current}`);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     setPttHolding(true);
     onBigButtonPressIn();
   };
@@ -5327,6 +5332,7 @@ export default function Taccuino() {
     const mine = changed.length === 0 || remaining.length === 0 || changed.some((t) => t?.identifier === id);
     if (!mine) return;
     pttTouchIdRef.current = null;
+    if (kind === "touch_end") Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setPttHolding(false);
     onBigButtonPressOut(kind === "touch_end" ? "finger_release(touch_end)" : "system_cancel(touch_cancel)");
   };
@@ -7889,6 +7895,7 @@ export default function Taccuino() {
                     // v67.11: in PTT mode il gesto è gestito da onPressIn/Out.
                     // onPress deve essere NO-OP, altrimenti partirebbe un turno fantasma.
                     if (!handsFreeRef.current) return;
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
                     onBigButton();
                   }}
                   onLongPress={handsFreeRef.current ? () => {
