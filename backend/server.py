@@ -20170,6 +20170,25 @@ try:
                 except Exception:
                     voice_id = "21m00Tcm4TlvDq8ikWAM"  # ultimo ricorso
 
+            # RC15 — selettore A/B: se l'utente ha scelto Inworld TTS, anche
+            # PTT e Mani libere (Device Intelligence) usano Inworld. Il testo e
+            # lo stile arrivano già decisi; Inworld restituisce solo la voce.
+            _provider = await _tts_provider_for_uid(uid) if uid else "elevenlabs"
+            if _provider == "inworld" and _INWORLD_ADAPTER_AVAILABLE:
+                _tone = "calm"
+                if isinstance(style, str) and ("energic" in style.lower() or "vivace" in style.lower()):
+                    _tone = "warm"
+                try:
+                    _ib = await _inworld_dispatcher.generate_non_streaming(
+                        db, text=_normalize_for_tts_it(text), user_id=uid,
+                        endpoint="device_di", voice_id_requested=voice_id, tone=_tone)
+                    if _ib:
+                        logger.info(f"[device.synthesize] provider=inworld bytes={len(_ib)}")
+                        return _ib
+                    logger.warning("[device.synthesize] inworld returned empty → elevenlabs")
+                except Exception as _ie:
+                    logger.warning(f"[device.synthesize] inworld failed → elevenlabs: {_ie}")
+
             stability = 0.55
             similarity = 0.80
             if isinstance(style, str):
