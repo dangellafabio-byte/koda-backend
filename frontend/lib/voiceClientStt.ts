@@ -71,6 +71,7 @@ import {
 import { kodaBackendWsUrl } from "./backendUrl";
 import { getAuthToken } from "./authToken";
 import { AndroidUtterance } from "./androidUtterance";
+import { logAndroidLocales, reportAndroidSttFailure } from "./androidSttDiag";
 
 /** Final-like segments on iOS 18+ are not the physical release of a PTT gesture. */
 class IosPttTurn {
@@ -508,6 +509,7 @@ export class VoiceClientSttSession {
         const services = module.getSpeechRecognitionServices?.() || [];
         console.log(`[OLLENYA_ANDROID_INPUT] default_service=${service?.packageName || "unknown"} available=${services.join(",") || "unknown"}`);
       } catch {}
+      logAndroidLocales();
       this.androidUtterance = new AndroidUtterance((text) => {
         if (this.stopRequested || this.doneReceived || this.dispatched) return;
         this.currentTranscript = text;
@@ -638,6 +640,7 @@ export class VoiceClientSttSession {
           return;
         }
         if (evt.error === "aborted") return;
+        if (!/no-match|speech-timeout/.test(String(evt.error))) reportAndroidSttFailure(String(evt.error), String(evt.message || ""));
         if (Platform.OS === "ios" && evt.error === "no-match") {
           if (!this.iosPttTurn || !this.stopRequested) {
             this.finishIosPttWithoutDispatch("speech_not_recognized");
@@ -879,6 +882,7 @@ export class VoiceClientSttSession {
           );
           // Force reset dell'hw recognizer
           try { ExpoSpeechRecognitionModule.abort(); } catch {}
+          reportAndroidSttFailure("android_mic_silent_fail", "il microfono non ha mai iniziato ad ascoltare (5 s)");
           this.notifiedUpperOnClose = true;
           this.doneReceived = true;
           try {
@@ -891,6 +895,7 @@ export class VoiceClientSttSession {
       }
     } catch (e: any) {
       console.log(`[${TAG}] start() FAILED: ${e?.message || e}`);
+      reportAndroidSttFailure("start_failed", String(e?.message || e));
       try {
         this.callbacks.onError?.(`client_stt_start_failed:${e?.message || e}`);
       } catch {}
@@ -1602,6 +1607,7 @@ export class VoiceClientSttSession {
 
   private failAndroidRecognition(reason: string): void {
     if (this.dispatched || this.doneReceived || this.stopRequested) return;
+    reportAndroidSttFailure(reason);
     this.doneReceived = true;
     this.notifiedUpperOnClose = true;
     this.removeListeners();
