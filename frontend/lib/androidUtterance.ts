@@ -23,6 +23,14 @@ export class AndroidUtterance {
     if (this.closed) return;
     this.clearTimer();
     this.lastActivity = Date.now();
+    // RC16.7 — Google on-device (Android 16) emette "speechstart" anche per
+    // rumori/respiri senza produrre nuovi risultati. Prima il timer di
+    // silenzio veniva solo CANCELLATO: con testo già riconosciuto la frase
+    // non veniva mai inviata ("Prova numero uno" restava appesa). Ora il
+    // conto alla rovescia riparte: se non arrivano parole nuove, si invia.
+    if (this.text && this.options.autoEndpoint !== false) {
+      this.timer = setTimeout(() => this.finish(), this.quietMs);
+    }
   }
 
   result(text: string, final: boolean): string {
@@ -54,7 +62,10 @@ export class AndroidUtterance {
   serviceEnded(): boolean {
     // Only a completed quiet interval can turn an unexpected native end
     // into a completed utterance. Never send a freshly interrupted partial.
-    if (this.text && Date.now() - this.lastActivity >= this.quietMs) {
+    // RC16.7: in HF, se l'ultimo risultato era FINALE (nessun parziale in
+    // sospeso) la fine del servizio chiude una frase completa → si invia.
+    const lastWasFinal = !this.partial && this.committed.length > 0;
+    if (this.text && (Date.now() - this.lastActivity >= this.quietMs || (lastWasFinal && this.options.autoEndpoint !== false))) {
       this.finish();
       return true;
     }
