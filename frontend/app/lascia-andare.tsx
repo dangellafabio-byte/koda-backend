@@ -33,6 +33,7 @@ import {
   Easing,
   Alert,
   Dimensions,
+  Platform,
 } from "react-native";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -181,6 +182,14 @@ export default function LasciaAndareScreen() {
   // il render (introGate="redirecting" → early return in JSX).
   // Questo copre lo scenario post-TestFlight in cui iOS ha ripristinato la
   // sessione direttamente su /lascia-andare senza passare dalla Home.
+  // RC16.11 — flag globale: mentre Lascia andare è aperta la Home non deve
+  // riprodurre risposte vocali arrivate in ritardo né riaprire il mic HF.
+  useEffect(() => {
+    (globalThis as any).__ollenyaLasciaAndareOpen = true;
+    return () => {
+      (globalThis as any).__ollenyaLasciaAndareOpen = false;
+    };
+  }, []);
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -852,7 +861,24 @@ export default function LasciaAndareScreen() {
         };
 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const rec: any = new (AudioModule as any).AudioRecorder({});
+        // RC16.11 — CAUSA REALE glow fermo su Android: su Android expo-audio
+        // legge `isMeteringEnabled` SOLO dalle opzioni del costruttore
+        // (AudioRecorder.kt: meteringEnabled = options.isMeteringEnabled),
+        // non da prepareToRecordAsync. Con `{}` il metering era sempre
+        // spento → getStatus().metering assente → -100 dB fisso.
+        // iOS invariato (costruttore `{}` come prima).
+        const ctorOptions =
+          Platform.OS === "android"
+            ? {
+                extension: preset.extension,
+                sampleRate: preset.sampleRate,
+                numberOfChannels: preset.numberOfChannels,
+                bitRate: preset.bitRate,
+                ...preset.android,
+                isMeteringEnabled: true,
+              }
+            : {};
+        const rec: any = new (AudioModule as any).AudioRecorder(ctorOptions);
         try {
           await rec.prepareToRecordAsync(preset);
         } catch {

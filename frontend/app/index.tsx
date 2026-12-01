@@ -624,15 +624,15 @@ export default function Taccuino() {
   // buildtag → l'utente pensava che la build non contenesse i fix mentre
   // in realtà erano dentro. Ora l'unica fonte di verità è QUI SOPRA.
   const OLLENYA_BUILD_SHORT_TAG = Platform.OS === "android"
-    ? "build-v70.30-di-18.3-rc16-10-android"
-    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.29-di-18.3-rc16-10-testmemoria" : "build-v70.29-di-18.3-rc16-10-standard");
+    ? "build-v70.30-di-18.3-rc16-11-android"
+    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.29-di-18.3-rc16-11-testmemoria" : "build-v70.29-di-18.3-rc16-11-standard");
   const OLLENYA_BUILD_DATE = "2026-11-29";
   useEffect(() => {
     // RC11 — identità del bundle realmente in esecuzione (embedded vs OTA).
     try {
       const extra = (Constants.expoConfig?.extra as any) || {};
       console.log(
-        `[OLLENYA_BUNDLE] rc=RC16.10 tag=${OLLENYA_BUILD_SHORT_TAG} ` +
+        `[OLLENYA_BUNDLE] rc=RC16.11 tag=${OLLENYA_BUILD_SHORT_TAG} ` +
         `app_version=${Constants.expoConfig?.version ?? "?"} ` +
         `runtime=${Updates.runtimeVersion ?? Constants.expoConfig?.runtimeVersion ?? "?"} ` +
         `channel=${Updates.channel ?? "?"} ` +
@@ -2999,6 +2999,10 @@ export default function Taccuino() {
       console.log("[OLLENYA_HF_GUARD] blocked: closeSessionPause=true (waiting for user tap)");
       return;
     }
+    if ((globalThis as any).__ollenyaLasciaAndareOpen) {
+      console.log("[OLLENYA_HF_GUARD] blocked: lascia_andare_open");
+      return;
+    }
     if (showOnboarding) {
       console.log("[OLLENYA_HF_GUARD] blocked: showOnboarding=true");
       return;
@@ -4000,6 +4004,11 @@ export default function Taccuino() {
                             shouldRouteThroughEarpiece: false,
                           });
                         } catch {}
+                        if ((globalThis as any).__ollenyaLasciaAndareOpen) {
+                          console.log("[OLLENYA_DI_18.3] risposta arrivata con Lascia andare aperta → non riprodotta");
+                          setStatus("idle");
+                          return;
+                        }
                         const player: any = createAudioPlayer(dataUri, {updateInterval: 250} as any);
                         diAudioPlayerRef.current = player;
                         setStatus("speaking");
@@ -5351,6 +5360,27 @@ export default function Taccuino() {
   const pttSessionIdRef = useRef(0);
   const pttActiveSidRef = useRef(0);
   const [pttHolding, setPttHolding] = useState(false);
+
+  // RC16.11 — prima di entrare in Lascia andare: chiude l'ascolto/turno DI
+  // in corso e ferma la voce, così nessuna risposta della conversazione
+  // precedente arriva dentro la stanza.
+  const suspendConversationForLasciaAndare = () => {
+    (globalThis as any).__ollenyaLasciaAndareOpen = true;
+    try {
+      const ctrl = diStopControllerRef.current;
+      if (diInFlightRef.current && ctrl) void ctrl.stop().catch(() => {});
+    } catch {}
+    try {
+      const player = diAudioPlayerRef.current;
+      if (player) {
+        try { player.pause?.(); } catch {}
+        try { player.remove?.(); } catch {}
+        try { player.release?.(); } catch {}
+        diAudioPlayerRef.current = null;
+      }
+    } catch {}
+    console.log("[OLLENYA_LA] conversazione sospesa prima di Lascia andare");
+  };
 
   const onBigButtonPressOut = (reason: string = "unknown") => {
     if (!pttRecordingRef.current) return;
@@ -7911,6 +7941,7 @@ export default function Taccuino() {
                 return;
               }
               try {
+                suspendConversationForLasciaAndare();
                 router.push(`/lascia-andare?voice=${encodeURIComponent(kv)}`);
               } catch (e) {
                 console.warn("[LasciaAndare] navigation error:", e);
@@ -8759,6 +8790,7 @@ export default function Taccuino() {
           setShowLasciaAndareIntro(false);
           setPendingLasciaAndareVoice(null);
           try {
+            suspendConversationForLasciaAndare();
             router.push(`/lascia-andare?voice=${encodeURIComponent(voice)}`);
           } catch (e) {
             console.warn("[LasciaAndare] navigation error:", e);

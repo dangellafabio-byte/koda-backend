@@ -18,7 +18,13 @@ import { LocalMemoryProvider } from "../lib/localMemorySession";
 // Idratazione sincrona della preferenza TTS prima di qualsiasi componente
 // che carichi asset audio statici (intro, LA, microdemo, paywall, quota).
 // `useIntroAsset` legge dalla cache in-memory popolata da questo call.
-import { hydrateTTSProvider, reconcileWithCurrentUid } from "../lib/ttsProviderClient";
+import {
+  hydrateTTSProvider,
+  reconcileWithCurrentUid,
+  fetchPrefs,
+  readTTSProviderSync,
+  setTTSProvider,
+} from "../lib/ttsProviderClient";
 import LoginScreen from "../components/LoginScreen";
 // === Route pubbliche (Fabio 2026-09-10) ===================================
 // `/blind-test` è accessibile ai tester esterni tramite link diretto, senza
@@ -88,7 +94,19 @@ function AuthGate({ children }: { children: React.ReactNode }) {
   // Evita che un dispositivo condiviso tra account propaghi Inworld.
   React.useEffect(() => {
     const uid = (user as any)?.id || (user as any)?.uid || null;
-    reconcileWithCurrentUid(uid).catch(() => {});
+    reconcileWithCurrentUid(uid)
+      .then(async () => {
+        // RC16.11 — il selettore "Voce di Ollenya" vive sul server: se è
+        // stato scelto da un altro dispositivo, la cache locale restava
+        // ElevenLabs → frasi pre-registrate (Lascia andare) su ElevenLabs.
+        if (!uid) return;
+        const prefs = await fetchPrefs(true);
+        if (prefs && prefs.provider !== readTTSProviderSync()) {
+          console.log(`[OLLENYA_TTS_SYNC] provider locale allineato al server → ${prefs.provider}`);
+          await setTTSProvider(prefs.provider, uid);
+        }
+      })
+      .catch(() => {});
   }, [(user as any)?.id, (user as any)?.uid]);
   // Route pubbliche (tester esterni, diagnostiche): skip login gate
   if (PUBLIC_ROUTES.has(pathname || "")) {
