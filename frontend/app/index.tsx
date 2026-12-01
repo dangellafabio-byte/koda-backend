@@ -290,6 +290,17 @@ function stripToneMarkerOnly(text: string): string {
     .trim();
 }
 
+// === RC16.9 — ANDROID: chiusure "sporche" del riconoscimento =============
+// Il servizio on-device Google chiude spesso la sessione con
+// ended_early / transcript_stalled / client / no-match. Sono turni senza
+// frase, NON guasti: niente blocco di 60 s e niente spegnimento di Mani
+// libere (prima HF restava fermo dopo la risposta). Solo Android.
+function isAndroidTransientStt(msg: string): boolean {
+  return Platform.OS === "android" &&
+    /android_recognition_ended_early|android_transcript_stalled|android_mic_silent_fail|client_stt_(?:client|no-match|speech-timeout|aborted|busy)/i.test(msg);
+}
+
+
 // === FIX 2026-07-03 v45 CLIENT-SIDE (Fabio "Sentiamo dopo non chiude") ===
 // Heuristica close_session lato CLIENT — defense-in-depth per quando il
 // backend non ha ancora ricevuto il fix v45 (redeploy pending o problemi
@@ -613,15 +624,15 @@ export default function Taccuino() {
   // buildtag → l'utente pensava che la build non contenesse i fix mentre
   // in realtà erano dentro. Ora l'unica fonte di verità è QUI SOPRA.
   const OLLENYA_BUILD_SHORT_TAG = Platform.OS === "android"
-    ? "build-v70.30-di-18.3-rc16-8-android"
-    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.29-di-18.3-rc16-8-testmemoria" : "build-v70.29-di-18.3-rc16-8-standard");
+    ? "build-v70.30-di-18.3-rc16-9-android"
+    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.29-di-18.3-rc16-9-testmemoria" : "build-v70.29-di-18.3-rc16-9-standard");
   const OLLENYA_BUILD_DATE = "2026-11-29";
   useEffect(() => {
     // RC11 — identità del bundle realmente in esecuzione (embedded vs OTA).
     try {
       const extra = (Constants.expoConfig?.extra as any) || {};
       console.log(
-        `[OLLENYA_BUNDLE] rc=RC16.8 tag=${OLLENYA_BUILD_SHORT_TAG} ` +
+        `[OLLENYA_BUNDLE] rc=RC16.9 tag=${OLLENYA_BUILD_SHORT_TAG} ` +
         `app_version=${Constants.expoConfig?.version ?? "?"} ` +
         `runtime=${Updates.runtimeVersion ?? Constants.expoConfig?.runtimeVersion ?? "?"} ` +
         `channel=${Updates.channel ?? "?"} ` +
@@ -4040,9 +4051,10 @@ export default function Taccuino() {
                 // Se è un `no_speech` passato per sbaglio qui (double-defense:
                 // runTurn.ts dovrebbe averlo già filtrato), NON applicare
                 // backoff 60s e NON disattivare HF. Mostra solo info.
-                const isNoSpeech = /no[-_\s]?speech|no final/i.test(String(reason));
+                const isNoSpeech = /no[-_\s]?speech|no final/i.test(String(reason)) || isAndroidTransientStt(String(reason));
                 if (isNoSpeech) {
                   console.log(`[OLLENYA_DI_18.3] no_speech → silent, no backoff`);
+                  setStatus("idle");
                   return;
                 }
                 // Altrimenti: riconoscimento realmente indisponibile.
@@ -4055,8 +4067,8 @@ export default function Taccuino() {
               onError: (msg) => {
                 console.log(`[OLLENYA_DI_18.3] error: ${msg}`);
                 // === OLLENYA 18.3-rc6 — no backoff per no_speech ===========
-                const isNoSpeech = /no[-_\s]?speech|no final|stt stopped|cancelled/i.test(String(msg));
-                if (isNoSpeech) return;
+                const isNoSpeech = /no[-_\s]?speech|no final|stt stopped|cancelled/i.test(String(msg)) || isAndroidTransientStt(String(msg));
+                if (isNoSpeech) { if (isAndroidTransientStt(String(msg)) && !localFinalText) setStatus("idle"); return; }
                 try { (window as any)._ollenyaDiLastErrorMs = Date.now(); } catch {}
                 if (!localFinalText) setError(msg);
               },
@@ -4078,7 +4090,7 @@ export default function Taccuino() {
           diStopControllerRef.current = null;
           // === OLLENYA 18.3-rc6 — no backoff per no_speech ===========
           const errMsg = String(diErr?.message || diErr);
-          const isNoSpeech = /no[-_\s]?speech|no final|stt stopped|cancelled/i.test(errMsg);
+          const isNoSpeech = /no[-_\s]?speech|no final|stt stopped|cancelled/i.test(errMsg) || isAndroidTransientStt(errMsg);
           if (isNoSpeech) {
             console.log(`[OLLENYA_DI_18.3] outer catch no_speech → silent, no backoff`);
             setStatus("idle");
