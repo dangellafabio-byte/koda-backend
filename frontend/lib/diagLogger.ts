@@ -118,7 +118,7 @@ export function formatDiagEventsForExport(events?: DiagEvent[]): string {
   lines.push("");
   // RC16.5 — riepilogo voce in TESTA: se il testo incollato viene tagliato,
   // le righe decisive (servizio vocale, avvio, errori, chiusura) restano.
-  const key = /OLLENYA_ANDROID_INPUT|OLLENYA_ANDROID_LOCALES|OLLENYA_ANDROID_STT_FAIL|OLLENYA_HF_GUARD\] blocked: (?:di_backoff|closeSession)|OLLENYA_HF_BACKOFF|all guards passed|start\(\) OK|error|FAILED|closed:|no_speech|watchdog|stalled|recognizer ready|result FINAL|OLLENYA_BUNDLE/i;
+  const key = /OLLENYA_ANDROID_INPUT|OLLENYA_ANDROID_LOCALES|OLLENYA_ANDROID_STT_FAIL|OLLENYA_HF_GUARD\] blocked: (?:di_backoff|closeSession)|OLLENYA_HF_BACKOFF|OLLENYA_LA_VAD|all guards passed|start\(\) OK|error|FAILED|closed:|no_speech|watchdog|stalled|recognizer ready|result FINAL|OLLENYA_BUNDLE/i;
   const summary = evs.filter(ev => key.test(ev.line)).slice(-25);
   if (summary.length) {
     lines.push("--- RIEPILOGO VOCE (ultime righe decisive) ---");

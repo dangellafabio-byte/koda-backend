@@ -36,6 +36,9 @@ export function logAndroidLocales(): void {
 }
 
 const LANG_CODES = /language-not-supported|language-unavailable|service-not-allowed|not-allowed|network|server/i;
+// RC16.10 — chiusure transitorie del servizio Google: gestite in silenzio
+// (Mani libere riparte da solo). Niente popup, solo registro.
+const TRANSIENT = /android_recognition_ended_early|android_transcript_stalled|^client$|no-match|speech-timeout|busy|aborted/i;
 
 export function reportAndroidSttFailure(code: string, message = ""): void {
   if (Platform.OS !== "android") return;
@@ -48,6 +51,7 @@ export function reportAndroidSttFailure(code: string, message = ""): void {
       .catch((e: any) => console.log(`[OLLENYA_ANDROID_STT_FAIL] offline_model_download error: ${e?.message || e}`));
   }
   const now = Date.now();
+  if (TRANSIENT.test(code)) return;
   if (now - lastAlertAt < 60_000) return;
   lastAlertAt = now;
   try {

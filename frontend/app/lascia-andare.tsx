@@ -827,7 +827,10 @@ export default function LasciaAndareScreen() {
             // via MediaRecorder (bug hardware/driver). In quel caso il fallback
             // v64.1 tiene l'orb in "recording" perpetuo così l'utente non
             // vede uno stato bloccato, ma la modulazione VU sarà assente.
-            audioSource: "unprocessed",
+            // RC16.10 — Xiaomi/HyperOS: con "unprocessed" il metering resta
+            // piatto (glow fermo in Lascia andare). "voice_recognition" dà
+            // livelli reali senza AGC aggressivo. Solo Android.
+            audioSource: "voice_recognition",
           },
           ios: {
             ...(base.ios || {}),

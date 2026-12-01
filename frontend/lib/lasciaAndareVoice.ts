@@ -36,10 +36,13 @@ import { createAudioPlayer, AudioPlayer } from "expo-audio";
 // cartella `lascia-andare/` o `lascia-andare-inworld/`. Vento resta
 // SEMPRE su ElevenLabs (fase 1, Inworld solo Cielo).
 import { getIntroAsset } from "./introAssetProvider";
-const openCielo = getIntroAsset("la_open_cielo");
-const openVento = getIntroAsset("la_open_vento");
-const closeCielo = getIntroAsset("la_close_cielo");
-const closeVento = getIntroAsset("la_close_vento");
+// RC16.10 — risolti AL MOMENTO della riproduzione, non al caricamento del
+// modulo: prima il provider veniva letto all'avvio (SecureStore non ancora
+// pronto) → restava ElevenLabs anche con il selettore su Inworld.
+const openCielo = () => getIntroAsset("la_open_cielo");
+const openVento = () => getIntroAsset("la_open_vento");
+const closeCielo = () => getIntroAsset("la_close_cielo");
+const closeVento = () => getIntroAsset("la_close_vento");
 
 // === SPEC 2026-08-21 (Fabio) — Clip narrative firstBoot V3 =================
 // Riprodotte una sola volta all'ingresso di LA se params.firstBoot === "1".
@@ -60,14 +63,14 @@ export type LasciaAndareVoice = "aria" | "theo" | "cielo" | "vento" | "echo" | s
 function pickOpenAsset(voice: LasciaAndareVoice) {
   const v = (voice || "").toString().toLowerCase();
   // "theo" è il valore canonico del backend per la voce maschile Vento
-  if (v === "vento" || v === "echo" || v === "theo") return openVento;
-  return openCielo; // default (aria/cielo/qualsiasi altro)
+  if (v === "vento" || v === "echo" || v === "theo") return openVento();
+  return openCielo(); // default (aria/cielo/qualsiasi altro)
 }
 
 function pickCloseAsset(voice: LasciaAndareVoice) {
   const v = (voice || "").toString().toLowerCase();
-  if (v === "vento" || v === "echo" || v === "theo") return closeVento;
-  return closeCielo;
+  if (v === "vento" || v === "echo" || v === "theo") return closeVento();
+  return closeCielo();
 }
 
 // ============================================================================
