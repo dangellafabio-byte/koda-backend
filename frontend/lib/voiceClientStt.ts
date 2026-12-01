@@ -849,7 +849,12 @@ export class VoiceClientSttSession {
           // Google SpeechRecognizer su vendor particolari (Honor/Xiaomi).
           EXTRA_PREFER_OFFLINE: true,
           EXTRA_ENABLE_LANGUAGE_DETECTION: false,
-          EXTRA_SPEECH_INPUT_PREFER_OFFLINE: true,
+          // RC16.6: rimosso EXTRA_SPEECH_INPUT_PREFER_OFFLINE — NON esiste in
+          // android.speech.RecognizerIntent. La libreria risolve le chiavi per
+          // reflection: la chiave inesistente faceva fallire OGNI avvio con
+          // "audio-capture: No field EXTRA_SPEECH_INPUT_PREFER_OFFLINE".
+          // L'on-device resta garantito da EXTRA_PREFER_OFFLINE +
+          // requiresOnDeviceRecognition.
         };
       }
       ExpoSpeechRecognitionModule.start(startOpts);

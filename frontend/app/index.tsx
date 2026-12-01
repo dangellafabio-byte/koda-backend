@@ -613,15 +613,15 @@ export default function Taccuino() {
   // buildtag → l'utente pensava che la build non contenesse i fix mentre
   // in realtà erano dentro. Ora l'unica fonte di verità è QUI SOPRA.
   const OLLENYA_BUILD_SHORT_TAG = Platform.OS === "android"
-    ? "build-v70.30-di-18.3-rc16-5-android"
-    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.29-di-18.3-rc16-5-testmemoria" : "build-v70.29-di-18.3-rc16-5-standard");
+    ? "build-v70.30-di-18.3-rc16-6-android"
+    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.29-di-18.3-rc16-6-testmemoria" : "build-v70.29-di-18.3-rc16-6-standard");
   const OLLENYA_BUILD_DATE = "2026-11-29";
   useEffect(() => {
     // RC11 — identità del bundle realmente in esecuzione (embedded vs OTA).
     try {
       const extra = (Constants.expoConfig?.extra as any) || {};
       console.log(
-        `[OLLENYA_BUNDLE] rc=RC16.5 tag=${OLLENYA_BUILD_SHORT_TAG} ` +
+        `[OLLENYA_BUNDLE] rc=RC16.6 tag=${OLLENYA_BUILD_SHORT_TAG} ` +
         `app_version=${Constants.expoConfig?.version ?? "?"} ` +
         `runtime=${Updates.runtimeVersion ?? Constants.expoConfig?.runtimeVersion ?? "?"} ` +
         `channel=${Updates.channel ?? "?"} ` +
