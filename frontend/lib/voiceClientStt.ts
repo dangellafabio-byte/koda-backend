@@ -640,6 +640,16 @@ export class VoiceClientSttSession {
           return;
         }
         if (evt.error === "aborted") return;
+        // RC16.8 — Android PTT: il servizio on-device Google risponde a
+        // stop() (dito rilasciato) con ERROR_CLIENT. Se le parole erano già
+        // state riconosciute, la frase è completa: si invia, non si scarta.
+        if (Platform.OS === "android" && !this.autoEndpoint && this.stopRequested && this.androidUtterance?.text) {
+          this.currentTranscript = this.androidUtterance.text;
+          this.androidUtterance.cancel();
+          console.log(`[${TAG}] android PTT: error ${evt.error} dopo il rilascio → invio la frase riconosciuta (${this.currentTranscript.length} chars)`);
+          this.dispatchFinalToBackend().catch(() => {});
+          return;
+        }
         if (!/no-match|speech-timeout/.test(String(evt.error))) reportAndroidSttFailure(String(evt.error), String(evt.message || ""));
         if (Platform.OS === "ios" && evt.error === "no-match") {
           if (!this.iosPttTurn || !this.stopRequested) {
