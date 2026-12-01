@@ -843,18 +843,12 @@ export class VoiceClientSttSession {
           EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: hfTuning ? 1800 : 4000,
           EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS: hfTuning ? 1400 : 3000,
           EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS: 500,
-          // === OLLENYA 18.3 — forzatura esplicita ON-DEVICE ================
-          // Non ci basta `requiresOnDeviceRecognition`: aggiungiamo gli
-          // EXTRA ufficiali Android che impediscono il fallback cloud di
-          // Google SpeechRecognizer su vendor particolari (Honor/Xiaomi).
-          EXTRA_PREFER_OFFLINE: true,
-          EXTRA_ENABLE_LANGUAGE_DETECTION: false,
-          // RC16.6: rimosso EXTRA_SPEECH_INPUT_PREFER_OFFLINE — NON esiste in
-          // android.speech.RecognizerIntent. La libreria risolve le chiavi per
-          // reflection: la chiave inesistente faceva fallire OGNI avvio con
-          // "audio-capture: No field EXTRA_SPEECH_INPUT_PREFER_OFFLINE".
-          // L'on-device resta garantito da EXTRA_PREFER_OFFLINE +
-          // requiresOnDeviceRecognition.
+          // RC16.8 — RIPRISTINATE le opzioni Android della versione che
+          // funzionava (prima di 18.3, commit 829afe86). 18.3 aveva aggiunto
+          // EXTRA_SPEECH_INPUT_PREFER_OFFLINE (inesistente → ogni avvio
+          // falliva), EXTRA_PREFER_OFFLINE ed EXTRA_ENABLE_LANGUAGE_DETECTION
+          // (con il servizio on-device Google: errori "client" in PTT).
+          // On-device resta garantito da requiresOnDeviceRecognition: true.
         };
       }
       ExpoSpeechRecognitionModule.start(startOpts);

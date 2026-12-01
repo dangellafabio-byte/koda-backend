@@ -21,16 +21,12 @@ export class AndroidUtterance {
 
   speechStarted(): void {
     if (this.closed) return;
-    this.clearTimer();
-    this.lastActivity = Date.now();
-    // RC16.7 — Google on-device (Android 16) emette "speechstart" anche per
-    // rumori/respiri senza produrre nuovi risultati. Prima il timer di
-    // silenzio veniva solo CANCELLATO: con testo già riconosciuto la frase
-    // non veniva mai inviata ("Prova numero uno" restava appesa). Ora il
-    // conto alla rovescia riparte: se non arrivano parole nuove, si invia.
-    if (this.text && this.options.autoEndpoint !== false) {
-      this.timer = setTimeout(() => this.finish(), this.quietMs);
-    }
+    // RC16.8 — Google on-device (Android 16) emette "speechstart" di
+    // continuo anche per rumori, senza nuove parole. Se questo evento
+    // rimanda il timer di silenzio, la frase non parte mai (log RC16.7:
+    // "Prova numero 5" → android_transcript_stalled). Il timer lo
+    // rimandano SOLO nuove parole (result); speechstart non tocca nulla.
+    if (!this.text) { this.clearTimer(); this.lastActivity = Date.now(); }
   }
 
   result(text: string, final: boolean): string {

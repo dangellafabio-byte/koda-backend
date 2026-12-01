@@ -16,6 +16,16 @@ const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
   check('speechstart non blocca invio', sent === 'Prova numero uno.');
   u.cancel();
 
+  // 1b. speechstart ripetuti per rumore (ogni 60ms) non rimandano l'invio
+  sent = null;
+  u = new AndroidUtterance(t => { sent = t; }, 150, {autoEndpoint: true});
+  u.result('Prova numero 5.', true);
+  const noise = setInterval(() => u.speechStarted(), 60);
+  await wait(260);
+  clearInterval(noise);
+  check('rumore continuo non blocca', sent === 'Prova numero 5.');
+  u.cancel();
+
   // 2. speechstart + nuove parole → una sola frase completa
   sent = null;
   u = new AndroidUtterance(t => { sent = t; }, 100, {autoEndpoint: true});
