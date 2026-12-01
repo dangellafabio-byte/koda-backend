@@ -116,6 +116,16 @@ export function formatDiagEventsForExport(events?: DiagEvent[]): string {
   lines.push(`=== Ollenya diag log — ${new Date(now).toISOString()} ===`);
   lines.push(`Eventi catturati: ${evs.length} (max ${MAX_EVENTS})`);
   lines.push("");
+  // RC16.5 — riepilogo voce in TESTA: se il testo incollato viene tagliato,
+  // le righe decisive (servizio vocale, avvio, errori, chiusura) restano.
+  const key = /OLLENYA_ANDROID_INPUT|start\(\) OK|error|FAILED|closed:|no_speech|watchdog|stalled|recognizer ready|result FINAL|OLLENYA_BUNDLE/i;
+  const summary = evs.filter(ev => key.test(ev.line)).slice(-25);
+  if (summary.length) {
+    lines.push("--- RIEPILOGO VOCE (ultime righe decisive) ---");
+    for (const ev of summary) lines.push(`-${Math.round((now - ev.t) / 1000)}s  ${ev.line.slice(0, 220)}`);
+    lines.push("--- FINE RIEPILOGO ---");
+    lines.push("");
+  }
   for (const ev of evs) {
     const deltaMs = now - ev.t;
     // Formato relativo: "-MM:SS.mmm" così è leggibile a colpo d'occhio.
