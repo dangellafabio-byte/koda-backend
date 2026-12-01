@@ -614,14 +614,14 @@ export default function Taccuino() {
   // in realtà erano dentro. Ora l'unica fonte di verità è QUI SOPRA.
   const OLLENYA_BUILD_SHORT_TAG = Platform.OS === "android"
     ? "build-v70.28-di-18.3-rc14-android"
-    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.29-di-18.3-rc16-3-testmemoria" : "build-v70.29-di-18.3-rc16-3-standard");
+    : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.29-di-18.3-rc16-4-testmemoria" : "build-v70.29-di-18.3-rc16-4-standard");
   const OLLENYA_BUILD_DATE = "2026-11-29";
   useEffect(() => {
     // RC11 — identità del bundle realmente in esecuzione (embedded vs OTA).
     try {
       const extra = (Constants.expoConfig?.extra as any) || {};
       console.log(
-        `[OLLENYA_BUNDLE] rc=RC16.3 tag=${OLLENYA_BUILD_SHORT_TAG} ` +
+        `[OLLENYA_BUNDLE] rc=RC16.4 tag=${OLLENYA_BUILD_SHORT_TAG} ` +
         `app_version=${Constants.expoConfig?.version ?? "?"} ` +
         `runtime=${Updates.runtimeVersion ?? Constants.expoConfig?.runtimeVersion ?? "?"} ` +
         `channel=${Updates.channel ?? "?"} ` +
@@ -2124,7 +2124,7 @@ export default function Taccuino() {
   // (B) ACTIVE (ritorno) → pulisce errori vecchi, recRef fantasma,
   //     forza status a idle per il prossimo tap.
   useEffect(() => {
-    const sub = AppState.addEventListener("change", (next) => {
+    const handleAppState = (next: string) => {
       // === FIX 2026-06-28 v32 — Xiaomi/HyperOS Privacy Flicker ===
       // Su Xiaomi HyperOS l'indicatore di privacy del microfono (il dot
       // verde in alto a destra che appare quando il mic è attivo) può
@@ -2258,8 +2258,37 @@ export default function Taccuino() {
           }
         })();
       }
+    };
+    // === RC16.4 — ANDROID (Xiaomi/HyperOS) FLICKER =========================
+    // Quando il microfono si accende, HyperOS manda per ~70 ms
+    // background → active (indicatore privacy). Il gestore lo prendeva per
+    // un vero passaggio in background: fermava il riconoscimento, rilasciava
+    // l'audio e azzerava il primo tocco → voce mai registrata in PTT e HF,
+    // e il tocco successivo sull'eclissi sembrava spegnere Mani libere.
+    // Solo Android: il background si conferma dopo 1 s; se nel frattempo
+    // torna "active" è un flicker e si ignora del tutto. iOS invariato.
+    let androidBgTimer: ReturnType<typeof setTimeout> | null = null;
+    const sub = AppState.addEventListener("change", (next) => {
+      if (Platform.OS !== "android") { handleAppState(next); return; }
+      if (next === "background" || next === "inactive") {
+        if (androidBgTimer) return;
+        androidBgTimer = setTimeout(() => {
+          androidBgTimer = null;
+          if (AppState.currentState !== "active") handleAppState(next);
+          else console.log(`[OLLENYA_APPSTATE] android flicker ignored (${next}→active entro 1s)`);
+        }, 1000);
+        return;
+      }
+      if (next === "active" && androidBgTimer) {
+        clearTimeout(androidBgTimer);
+        androidBgTimer = null;
+        console.log(`[OLLENYA_APPSTATE] android flicker ignored (active entro 1s)`);
+        return;
+      }
+      handleAppState(next);
     });
     return () => {
+      if (androidBgTimer) clearTimeout(androidBgTimer);
       try { sub.remove(); } catch {}
     };
   }, []);
