@@ -16,6 +16,7 @@
 import type {MemoryStore, HistoryTurn, FactEvent} from '../../lib/localMemory/memoryStore';
 import type {Fact} from '../../lib/localMemory/memoryCore';
 import {detectTopics, topicLabel, RELATED, norm} from './topics';
+import type {SemanticHits} from './semantic/semanticIndex';
 
 const BROAD = new Set(['personal_reflection', 'overall_summary', 'temporal_evolution', 'multi_topic_recall']);
 const KEY_TOPIC: [RegExp, string][] = [
@@ -54,7 +55,7 @@ export async function buildKnowledgeContext(
   store: MemoryStore,
   text: string,
   intent: string,
-  opts: {now?: number; excludeAfterTs?: number} = {},
+  opts: {now?: number; excludeAfterTs?: number; semantic?: SemanticHits} = {},
 ): Promise<{lines: string[]; meta: KnowledgeMeta}> {
   const now = opts.now ?? Date.now();
   let indexed = 0;
@@ -108,8 +109,11 @@ export async function buildKnowledgeContext(
 
   const perTopic = Math.floor((budget - lines.reduce((a, l) => a + bytes(l), 0)) / Math.max(1, chosen.length));
   const excludeAfter = opts.excludeAfterTs ?? now;
+  const sem = opts.semantic;
+  const hasSem = !!sem && (sem.turns.length > 0 || sem.facts.length > 0);
+  const maxLines = hasSem ? 5 : 6;
   for (const t of chosen) {
-    if (lines.length >= 6) break;
+    if (lines.length >= maxLines) break;
     const parts: string[] = [];
     const tf = facts.filter(f => !usedFacts.has(f.key) && factTopics(f).includes(t));
     candidates += tf.length;
@@ -141,6 +145,28 @@ export async function buildKnowledgeContext(
     while (bytes(line) > perTopic && parts.length > 1) { parts.splice(parts.length > 2 ? 1 : 0, 1); excluded++; line = `Tema ${topicLabel(t)} — ${parts.join(' | ')}`; }
     if (bytes(line) > perTopic) line = clip(line, Math.max(120, perTopic));
     lines.push(line);
+  }
+  // RC18 — collegamenti PER SIGNIFICATO (modello semantico sul telefono):
+  // frasi e ricordi vicini nel senso anche senza parole in comune.
+  if (hasSem) {
+    const parts: string[] = [];
+    for (const h of sem!.facts) {
+      const f = facts.find(x => x.key === h.key);
+      if (!f || usedFacts.has(f.key)) continue;
+      usedFacts.add(f.key);
+      parts.push(`fatto dichiarato: ${clip(f.value, 100)}`);
+    }
+    for (const h of [...sem!.turns].sort((a, b) => a.ts - b.ts)) {
+      if (usedTurns.has(`${h.ts}`)) continue;
+      usedTurns.add(`${h.ts}`);
+      parts.push(`detto dall'utente ${when(h.ts, now)}: «${clip(h.text, 150)}»`);
+    }
+    candidates += sem!.turns.length + sem!.facts.length;
+    if (parts.length) {
+      let line = `Collegati per significato — ${parts.slice(0, 5).join(' | ')}`;
+      if (bytes(line) > 1100) line = clip(line, 1100);
+      lines.push(line);
+    }
   }
   const selected = lines.length;
   return {lines, meta: {topics: chosen, candidates, selected, excluded, bytes: lines.reduce((a, l) => a + bytes(l), 0), indexed}};

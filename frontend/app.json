@@ -98,7 +98,7 @@
         "NSMicrophoneUsageDescription": "Per ascoltare la tua voce e parlare con Ollenya",
         "NSPhotoLibraryUsageDescription": "Per scegliere immagini di sfondo personalizzate",
         "NSSpeechRecognitionUsageDescription": "Per trascrivere quello che dici a Ollenya",
-        "NSLocationWhenInUseUsageDescription": "Sapere la tua citt\u00e0 per risposte pi\u00f9 contestuali",
+        "NSLocationWhenInUseUsageDescription": "Sapere la tua città per risposte più contestuali",
         "ITSAppUsesNonExemptEncryption": false,
         "UIBackgroundModes": [
           "audio"
@@ -154,7 +154,7 @@
       [
         "expo-location",
         {
-          "locationAlwaysAndWhenInUsePermission": "Sapere la tua citt\u00e0 per risposte pi\u00f9 contestuali"
+          "locationAlwaysAndWhenInUsePermission": "Sapere la tua città per risposte più contestuali"
         }
       ],
       "expo-asset",
@@ -173,7 +173,22 @@
         {
           "useSQLCipher": true
         }
-      ]
+      ],
+      "expo-image",
+      "expo-sharing",
+      [
+        "expo-build-properties",
+        {
+          "ios": {
+            "deploymentTarget": "17.0"
+          },
+          "android": {
+            "minSdkVersion": 26
+          }
+        }
+      ],
+      "react-native-blob-util",
+      "@kesha-antonov/react-native-background-downloader"
     ],
     "experiments": {
       "typedRoutes": true

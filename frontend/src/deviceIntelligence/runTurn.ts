@@ -30,6 +30,8 @@ import {deviceCounters} from './counters';
 import {loadContinuity, type Continuity} from './conversationHistory';
 import type {HistoryTurn} from '../../lib/localMemory/memoryStore';
 import {detectTopics} from './topics';
+import {isSemanticReady} from './semantic/semanticModel';
+import {semanticRecall, startSemanticBackfill, type SemanticHits} from './semantic/semanticIndex';
 import {buildKnowledgeContext, type KnowledgeMeta} from './knowledgeContext';
 import {observeConversationInstructions, readConversationPrefs, conversationStateLine, isBehaviorInstruction, isTopicChange, isLeadRequest} from './conversationPrefs';
 
@@ -195,7 +197,14 @@ export async function runDeviceIntelligenceTurn(args: DIRunArgs): Promise<void> 
   // l'archivio indicizzato + ricordi strutturati con la loro storia.
   let knowledge: {lines: string[]; meta: KnowledgeMeta} = {lines: [], meta: {topics: [], candidates: 0, selected: 0, excluded: 0, bytes: 0, indexed: 0}};
   if (!args.ephemeral) {
-    try { knowledge = await buildKnowledgeContext(args.memoryStore, sttResult.text, analysis.intent, {excludeAfterTs: userTs}); } catch (e) {
+    // RC18: recupero per significato (se il modello locale è pronto).
+    let semantic: SemanticHits | undefined;
+    if (!lowConfidence && isSemanticReady()) {
+      const t0s = Date.now();
+      try { semantic = await semanticRecall(args.memoryStore, sttResult.text, {beforeTs: userTs}); } catch {}
+      console.log(`[OLLENYA_SEMANTIC] recall turns=${semantic?.turns.length ?? 0} facts=${semantic?.facts.length ?? 0} ms=${Date.now() - t0s}`);
+    }
+    try { knowledge = await buildKnowledgeContext(args.memoryStore, sttResult.text, analysis.intent, {excludeAfterTs: userTs, semantic}); } catch (e) {
       console.warn(`[OLLENYA_DI_KNOWLEDGE] failed: ${e}`);
     }
   }
@@ -290,6 +299,7 @@ export async function runDeviceIntelligenceTurn(args: DIRunArgs): Promise<void> 
         });
         args.callbacks.onTextFinal?.(text, usage);
         await persistTurn(text);
+        if (!args.ephemeral) startSemanticBackfill(args.memoryStore);
         try {
           const snap = deviceCounters.snapshot();
           const lat = deviceCounters.latencyStats();

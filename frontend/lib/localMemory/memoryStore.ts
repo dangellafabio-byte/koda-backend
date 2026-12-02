@@ -35,6 +35,26 @@ export class MemoryStore {
     await this.db.execAsync('CREATE TABLE IF NOT EXISTS local_index_meta (account TEXT PRIMARY KEY NOT NULL, last_turn_id INTEGER NOT NULL)');
     await this.db.execAsync('CREATE TABLE IF NOT EXISTS local_fact_history (id INTEGER PRIMARY KEY AUTOINCREMENT, account TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, ts INTEGER NOT NULL, deleted INTEGER NOT NULL)');
     await this.db.execAsync('CREATE INDEX IF NOT EXISTS local_fact_history_idx ON local_fact_history(account, key, ts)');
+    // RC18 — vettori semantici (int8, 384 dim) calcolati SUL TELEFONO.
+    await this.db.execAsync('CREATE TABLE IF NOT EXISTS local_embeddings (account TEXT NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL, ts INTEGER NOT NULL, vec BLOB NOT NULL, PRIMARY KEY(account, kind, ref))');
+  }
+
+  /** Frasi utente (affidabili) non ancora vettorizzate, dalle più recenti. */
+  async turnsWithoutEmbedding(limit: number): Promise<{id: number; ts: number; text: string}[]> {
+    return this.db.getAllAsync("SELECT t.id,t.ts,t.text FROM local_turns t LEFT JOIN local_embeddings e ON e.account=t.account AND e.kind='turn' AND e.ref=CAST(t.id AS TEXT) WHERE t.account=? AND t.role='user' AND t.mode NOT LIKE '%:incerto' AND e.ref IS NULL ORDER BY t.id DESC LIMIT ?", this.account, limit);
+  }
+
+  async putEmbedding(kind: 'turn' | 'fact', ref: string, ts: number, vec: Uint8Array): Promise<void> {
+    await this.db.runAsync('INSERT OR REPLACE INTO local_embeddings(account,kind,ref,ts,vec) VALUES(?,?,?,?,?)', this.account, kind, ref, ts, vec as any);
+  }
+
+  async allEmbeddings(): Promise<{kind: string; ref: string; ts: number; vec: Uint8Array}[]> {
+    return this.db.getAllAsync('SELECT kind,ref,ts,vec FROM local_embeddings WHERE account=?', this.account);
+  }
+
+  async turnsByIds(ids: number[]): Promise<(HistoryTurn & {id: number})[]> {
+    if (!ids.length) return [];
+    return this.db.getAllAsync(`SELECT id,ts,role,mode,text FROM local_turns WHERE account=? AND id IN (${ids.map(() => '?').join(',')})`, this.account, ...ids);
   }
 
   /** Indicizza per argomento le frasi utente non ancora indicizzate (incrementale). */
@@ -174,6 +194,7 @@ export class MemoryStore {
       await tx.runAsync('DELETE FROM local_turn_topics WHERE account=?', this.account);
       await tx.runAsync('DELETE FROM local_index_meta WHERE account=?', this.account);
       await tx.runAsync('DELETE FROM local_fact_history WHERE account=?', this.account);
+      await tx.runAsync('DELETE FROM local_embeddings WHERE account=?', this.account);
       await tx.runAsync('INSERT OR IGNORE INTO local_memory_restore_block(account) VALUES(?)', this.account);
     });
   }
