@@ -92,3 +92,10 @@ App Ollenya (iOS/Android, Expo + FastAPI + MongoDB + Railway) di supporto emotiv
 - Thinking fermato in modo sincrono prima della voce. Backup v2 cifrato con conversazioni. FPS diag corretto.
 - Lascia andare: provider letto dal server; verifica metering Android con recorder di riserva; log OLLENYA_LA_VOICE / OLLENYA_LA_METER.
 - Pendenti: modello semantico on-device (richiede build nativa), prompt backend "1-2 frasi" (serve autorizzazione deploy), voce maschile Inworld, prove su dispositivo.
+
+## RC18 — branch expo55-executorch (commit 89833a24, dic 2026)
+- Expo SDK 55.0.32 / RN 0.83, react-native-executorch 0.11.1, Reanimated 4.5 / Worklets 0.10; iOS 17, Android 8 (minSdk 26) via expo-build-properties.
+- Modello semantico locale multilingue (paraphrase-multilingual-MiniLM-L12-v2: CoreML INT8 su iOS ~118 MB, XNNPACK 8da4w su Android ~110 MB + tokenizer 17 MB), scaricato solo in Wi-Fi, in sottofondo, pausa/ripresa, controllo spazio, telemetria disattivata.
+- Vettori int8 (384) in SQLCipher (local_embeddings), indicizzazione di tutto l'archivio esistente, frasi ":incerto" escluse; recupero per significato nel contesto DI ("Collegati per significato"); fallback = ricerca per argomenti RC17.
+- rc17-stable = 62ca9ff4 (protetto). Nessuna build/OTA/deploy.
+- Noto: anteprima WEB richiede 'wasm' in metro assetExts (metro.config.js protetto) — l'app nativa non ne è influenzata.
