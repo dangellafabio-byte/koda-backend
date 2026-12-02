@@ -18,6 +18,7 @@
  * identificato il collo di bottiglia con numeri reali.
  */
 import { useEffect, useRef } from "react";
+import { AppState } from "react-native";
 
 export const PERF_ENABLED =
   (process.env.EXPO_PUBLIC_KODA_PERF_DIAG ?? "0") === "1";
@@ -92,6 +93,14 @@ function fpsTick() {
   const elapsed = now - fpsWindowStart;
   if (elapsed >= FPS_WINDOW_MS) {
     const fps = (fpsFrames / elapsed) * 1000;
+    // RC17 — finestre non valide (ritorno da background, burst di frame
+    // accumulati, orologio sospeso): scartate invece di loggare FPS falsi.
+    if (fps > 130 || elapsed > FPS_WINDOW_MS * 3) {
+      fpsFrames = 0;
+      fpsWindowStart = now;
+      fpsRafHandle = requestAnimationFrame(fpsTick);
+      return;
+    }
     const dropped = Math.max(0, Math.round(((60 - fps) / 60) * (fpsFrames)));
     console.log(
       `[OLLENYA_PERF_FPS] fps=${fps.toFixed(1)} frames=${fpsFrames} dropped≈${dropped} window=${(elapsed / 1000).toFixed(1)}s`,
@@ -108,6 +117,10 @@ export function startFpsMonitor(): void {
   fpsWindowStart = performance.now();
   fpsFrames = 0;
   fpsRafHandle = requestAnimationFrame(fpsTick);
+  try {
+    // Reset della finestra a ogni cambio di stato dell'app.
+    AppState.addEventListener("change", () => { fpsFrames = 0; fpsWindowStart = performance.now(); });
+  } catch {}
   console.log("[OLLENYA_PERF_FPS] monitor started (target 60fps)");
 }
 

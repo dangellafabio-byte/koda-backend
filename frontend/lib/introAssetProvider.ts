@@ -76,8 +76,8 @@ export type IntroAssetKey = keyof typeof ELEVEN;
  * Risolve l'asset corretto per la chiave in base al provider attivo.
  * Chiamabile sincrono dal componente (idrata via `_layout.tsx` al boot).
  */
-export function getIntroAsset(key: IntroAssetKey) {
-  const provider = readTTSProviderSync();
+export function getIntroAsset(key: IntroAssetKey, providerOverride?: string | null) {
+  const provider = providerOverride || readTTSProviderSync();
   if (provider === "inworld") {
     const asset = INWORLD[key];
     if (asset !== undefined) return asset;

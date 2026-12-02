@@ -57,6 +57,7 @@ void EclipseOrb;
 import {
   playOpenPhrase,
   playClosePhrase,
+  setLasciaAndareProvider,
   playFirstBootIntroSequence,
   stopAll as stopVoicePhrase,
 } from "../lib/lasciaAndareVoice";
@@ -70,6 +71,7 @@ import {
 // zero-persistenza di Lascia Andare (che riguarda le REGISTRAZIONI vocali,
 // non i metadati del profilo).
 import { loadProfileCache } from "../lib/localCache";
+import { fetchPrefs, readTTSProviderSync } from "../lib/ttsProviderClient";
 import type { Profile } from "../lib/api";
 
 // ==== VAD tuning (calibrato sulla stessa scala di lib/voice.ts) ====
@@ -743,6 +745,20 @@ export default function LasciaAndareScreen() {
         // La stessa strategia viene usata in reverse in handleExit per la
         // frase di chiusura.
 
+        // RC16.12 — provider voce letto dal server (fonte di verità del
+        // selettore), con timeout breve; in mancanza, cache locale.
+        try {
+          const prefs = await Promise.race([
+            fetchPrefs(true),
+            new Promise<null>((r) => setTimeout(() => r(null), 1500)),
+          ]);
+          const prov = prefs?.provider || readTTSProviderSync();
+          setLasciaAndareProvider(prov);
+          console.log(`[OLLENYA_LA_VOICE] provider=${prov} source=${prefs ? "server" : "cache"} voice=${voiceKey}`);
+        } catch {
+          setLasciaAndareProvider(readTTSProviderSync());
+        }
+
         // FASE 1: Audio mode = PLAYBACK only (speaker routing)
         try {
           await setAudioModeAsync({
@@ -900,6 +916,53 @@ export default function LasciaAndareScreen() {
 
         rec.record();
         recorderRef.current = rec;
+        // RC16.12 — verifica che il metering arrivi davvero. Se dopo 1,5s
+        // il campo `metering` manca (Android: metering spento nel nativo),
+        // ricrea il recorder con le opzioni ufficiali complete e sorgente
+        // microfono predefinita. Tutto loggato per diagnosi.
+        if (Platform.OS === "android") {
+          setTimeout(async () => {
+            if (cancelled || exitingRef.current) return;
+            const cur = recorderRef.current;
+            let st: any = null;
+            try { st = cur?.getStatus?.(); } catch {}
+            const has = typeof st?.metering === "number";
+            console.log(`[OLLENYA_LA_METER] android metering=${has ? "present" : "absent"} value=${has ? st.metering.toFixed(1) : "-"} isRecording=${st?.isRecording}`);
+            if (has || !cur) return;
+            try {
+              try { await cur.stop(); } catch {}
+              try {
+                const u = cur.getStatus?.()?.url || cur.uri;
+                if (u) await FileSystem.deleteAsync(u, { idempotent: true });
+              } catch {}
+              try { cur.release?.(); } catch {}
+              const hq = (RecordingPresets as any).HIGH_QUALITY || {};
+              const opts = {
+                extension: hq.extension || ".m4a",
+                sampleRate: hq.sampleRate || 44100,
+                numberOfChannels: hq.numberOfChannels || 1,
+                bitRate: hq.bitRate || 64000,
+                ...(hq.android || {}),
+                isMeteringEnabled: true,
+              };
+              const rec2: any = new (AudioModule as any).AudioRecorder(opts);
+              await rec2.prepareToRecordAsync({ ...hq, isMeteringEnabled: true });
+              if (cancelled || exitingRef.current) {
+                try { await rec2.stop(); } catch {}
+                try { rec2.release?.(); } catch {}
+                return;
+              }
+              rec2.record();
+              recorderRef.current = rec2;
+              try { tempUriRef.current = rec2.getStatus?.()?.url || rec2.uri || null; } catch {}
+              let st2: any = null;
+              try { st2 = rec2.getStatus?.(); } catch {}
+              console.log(`[OLLENYA_LA_METER] android fallback recorder metering=${typeof st2?.metering === "number" ? "present" : "absent"}`);
+            } catch (e) {
+              console.log(`[OLLENYA_LA_METER] android fallback failed: ${String(e)}`);
+            }
+          }, 1500);
+        }
         // Cattura URI subito (per cancellazione a fine sessione)
         try {
           tempUriRef.current = rec.getStatus?.()?.url || rec.uri || null;

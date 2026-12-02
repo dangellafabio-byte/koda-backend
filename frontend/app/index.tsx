@@ -65,7 +65,7 @@ import { checkHasSpeech, logGateDecision } from "../lib/silenceGate";
 import { SpeechMod, unlockSpeech, setDefaultVoiceId, preloadFillerPool } from "../lib/speech";
 // Rimosso import kodaAudioOutput (Modalità Telefono rollback 2026-07-13)
 import { preloadOfflineClips, isOfflineNow, playRandomOfflineClip } from "../lib/offlineClips";
-import { startThinkingSound, stopThinkingSound } from "../lib/thinkingSound";
+import { startThinkingSound, stopThinkingSound, setThinkingSuppressed } from "../lib/thinkingSound";
 import {
   loadProfileCache,
   saveProfileCache,
@@ -430,6 +430,14 @@ export default function Taccuino() {
     if (!extra.length) return list;
     return [...list, ...extra].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
   };
+  // RC17 — un refresh della timeline (rientro dal background, ricarica)
+  // non deve cancellare i messaggi del turno in corso non ancora salvati.
+  const keepLiveEntries = (prev: TimelineEntry[], next: TimelineEntry[]): TimelineEntry[] => {
+    const seen = new Set(next.map(e => `${e.role}|${(e.text || "").trim()}`));
+    const live = prev.filter(e => /^(local-stream-|ai-di-)/.test(String(e.id)) && (e.text || "").trim() && e.text !== "…" && !seen.has(`${e.role}|${(e.text || "").trim()}`));
+    if (!live.length) return next;
+    return [...next, ...live].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+  };
   // === v64.14 PROFILING — conta render del root e attiva FPS monitor
   // (attivi solo con EXPO_PUBLIC_KODA_PERF_DIAG=1)
   useRenderCounter("KODA_PERF_ROOT");
@@ -624,7 +632,7 @@ export default function Taccuino() {
   // buildtag → l'utente pensava che la build non contenesse i fix mentre
   // in realtà erano dentro. Ora l'unica fonte di verità è QUI SOPRA.
   const OLLENYA_BUILD_SHORT_TAG = Platform.OS === "android"
-    ? "build-v70.30-di-18.3-rc16-11-android"
+    ? "build-v70.31-di-18.3-rc17-android"
     : ((Constants.expoConfig?.extra as any)?.ollenyaTestmemoria === true ? "build-v70.29-di-18.3-rc16-11-testmemoria" : "build-v70.29-di-18.3-rc16-11-standard");
   const OLLENYA_BUILD_DATE = "2026-11-29";
   useEffect(() => {
@@ -632,7 +640,7 @@ export default function Taccuino() {
     try {
       const extra = (Constants.expoConfig?.extra as any) || {};
       console.log(
-        `[OLLENYA_BUNDLE] rc=RC16.11 tag=${OLLENYA_BUILD_SHORT_TAG} ` +
+        `[OLLENYA_BUNDLE] rc=RC17 tag=${OLLENYA_BUILD_SHORT_TAG} ` +
         `app_version=${Constants.expoConfig?.version ?? "?"} ` +
         `runtime=${Updates.runtimeVersion ?? Constants.expoConfig?.runtimeVersion ?? "?"} ` +
         `channel=${Updates.channel ?? "?"} ` +
@@ -2068,7 +2076,7 @@ export default function Taccuino() {
         try {
           const t = await withTimeout(api.getTimeline(200), 5000);
           if (cancelled) return;
-          setTimeline(withLocalHistory(t));
+          setTimeline(prev => keepLiveEntries(prev, withLocalHistory(t)));
           // CACHE: salva la timeline aggiornata (esclude entries fortezza)
           saveTimelineCache(t).catch(() => {});
           return; // success
@@ -2251,9 +2259,10 @@ export default function Taccuino() {
         (async () => {
           try {
             const tl = await api.getTimeline(200);
-            if (Array.isArray(tl) && tl.length > 0) {
-              await refreshLocalHistory();
-              setTimeline(withLocalHistory(tl));
+            await refreshLocalHistory();
+            const base = Array.isArray(tl) ? tl : [];
+            if (base.length > 0 || localHistoryRef.current.length > 0) {
+              setTimeline(prev => keepLiveEntries(prev, withLocalHistory(base)));
             }
           } catch (e) {
             console.warn("[resume] timeline refresh failed:", e);
@@ -3888,6 +3897,8 @@ export default function Taccuino() {
         try {
           console.log(`[OLLENYA_DI_18.3] activated mode=${autoEndpoint ? 'hf' : 'ptt'} account=${localMemoryAccount}`);
           diInFlightRef.current = true;
+          // RC17: nuovo turno → il jingle può di nuovo partire nel "thinking".
+          setThinkingSuppressed(false);
           // Kill any previous DI audio player to prevent overlap/dupe.
           try {
             const prev = diAudioPlayerRef.current;
@@ -4009,11 +4020,15 @@ export default function Taccuino() {
                           setStatus("idle");
                           return;
                         }
+                        // RC17 — Thinking fermato in modo SINCRONO prima che
+                        // parta il primo audio della risposta.
+                        setThinkingSuppressed(true);
                         const player: any = createAudioPlayer(dataUri, {updateInterval: 250} as any);
                         diAudioPlayerRef.current = player;
                         setStatus("speaking");
                         // Listen for end-of-playback (API varies by expo-audio version).
                         const markIdle = () => {
+                          setThinkingSuppressed(false);
                           try {
                             if (diAudioPlayerRef.current === player) {
                               try { player.remove?.(); } catch {}
@@ -4088,6 +4103,11 @@ export default function Taccuino() {
           });
           diInFlightRef.current = false;
           diStopControllerRef.current = null;
+          // RC17: niente fumetti vuoti — se non c'è stata una frase
+          // definitiva, il segnaposto "…" dell'utente viene rimosso.
+          if (!localFinalText || !localFinalText.trim()) {
+            setTimeline(prev => prev.filter(e => e.id !== optimisticId || ((e as any).text && (e as any).text !== "…")));
+          }
           // Non forziamo 'idle' qui: il player audio DI mantiene lo stato
           // 'speaking' fino a fine riproduzione. Se non c'è audio (es.
           // errore TTS silenzioso), setStatus('idle') è già stato chiamato
@@ -4097,6 +4117,9 @@ export default function Taccuino() {
           console.warn(`[OLLENYA_DI_18.3] pipeline failed, NO silent fallback: ${diErr?.message || diErr}`);
           diInFlightRef.current = false;
           diStopControllerRef.current = null;
+          if (!localFinalText || !localFinalText.trim()) {
+            setTimeline(prev => prev.filter(e => e.id !== optimisticId || ((e as any).text && (e as any).text !== "…")));
+          }
           // === OLLENYA 18.3-rc6 — no backoff per no_speech ===========
           const errMsg = String(diErr?.message || diErr);
           const isNoSpeech = /no[-_\s]?speech|no final|stt stopped|cancelled/i.test(errMsg) || isAndroidTransientStt(errMsg);

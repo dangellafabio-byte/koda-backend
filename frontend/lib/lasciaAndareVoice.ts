@@ -39,17 +39,34 @@ import { getIntroAsset } from "./introAssetProvider";
 // RC16.10 — risolti AL MOMENTO della riproduzione, non al caricamento del
 // modulo: prima il provider veniva letto all'avvio (SecureStore non ancora
 // pronto) → restava ElevenLabs anche con il selettore su Inworld.
-const openCielo = () => getIntroAsset("la_open_cielo");
-const openVento = () => getIntroAsset("la_open_vento");
-const closeCielo = () => getIntroAsset("la_close_cielo");
-const closeVento = () => getIntroAsset("la_close_vento");
+// RC16.12 — provider risolto dalla schermata (preferenza server appena
+// letta) e passato esplicitamente: niente dipendenza dalla cache locale.
+let laProvider: string | null = null;
+export function setLasciaAndareProvider(p: string | null) {
+  laProvider = p;
+}
+// Voci Inworld disponibili come asset pre-registrati. Quando la voce
+// maschile Inworld sarà approvata basterà aggiungere "vento" qui e i file
+// in introAssetProvider (INWORLD.la_open_vento / la_close_vento).
+const INWORLD_READY_VOICES = new Set(["cielo"]);
+function resolve(key: "la_open_cielo" | "la_open_vento" | "la_close_cielo" | "la_close_vento") {
+  const voice = key.endsWith("vento") ? "vento" : "cielo";
+  const requested = laProvider || "cache";
+  const asset = getIntroAsset(key, laProvider);
+  const used = laProvider === "inworld" && INWORLD_READY_VOICES.has(voice) ? "inworld" : (laProvider === "inworld" ? "elevenlabs(fallback: voce non ancora Inworld)" : (laProvider || "cache"));
+  console.log(`[OLLENYA_LA_VOICE] key=${key} provider_requested=${requested} asset=${used}`);
+  return asset;
+}
+const openCielo = () => resolve("la_open_cielo");
+const openVento = () => resolve("la_open_vento");
+const closeCielo = () => resolve("la_close_cielo");
+const closeVento = () => resolve("la_close_vento");
 
 // === SPEC 2026-08-21 (Fabio) — Clip narrative firstBoot V3 =================
-// Riprodotte una sola volta all'ingresso di LA se params.firstBoot === "1".
-// Non hanno varianti Cielo/Vento: la sequenza narrativa V3 usa sempre
-// la voce di default (Cielo).
-const firstBootCuoreClip = getIntroAsset("la_cuore");
-const firstBootProvaloClip = getIntroAsset("la_provalo");
+// Risolte al momento della riproduzione (prima erano fissate al load del
+// modulo, prima di conoscere il provider).
+const firstBootCuoreClip = () => getIntroAsset("la_cuore", laProvider);
+const firstBootProvaloClip = () => getIntroAsset("la_provalo", laProvider);
 
 // ============================================================================
 // Mapping voice → asset
@@ -209,8 +226,8 @@ export function stopAll(): void {
  */
 export async function playFirstBootIntroSequence(): Promise<void> {
   try {
-    await playAndWait(firstBootCuoreClip, 15000);
-    await playAndWait(firstBootProvaloClip, 5000);
+    await playAndWait(firstBootCuoreClip(), 15000);
+    await playAndWait(firstBootProvaloClip(), 5000);
   } catch (e) {
     console.warn("[lasciaAndareVoice] firstBoot intro sequence failed:", e);
   }

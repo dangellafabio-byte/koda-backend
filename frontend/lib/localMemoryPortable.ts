@@ -3,7 +3,7 @@ import {decodeBase64, encodeBase64, decodeUTF8, encodeUTF8} from 'tweetnacl-util
 import type {BackupCrypto} from './localMemory/memoryBackup';
 
 const prefix = 'OLLENYA-BACKUP-1.';
-export const maxBackupFileBytes = 8 * 1024 * 1024;
+export const maxBackupFileBytes = 64 * 1024 * 1024;
 
 export function portableCrypto(keyText: string, random: (size: number) => Promise<Uint8Array>): BackupCrypto {
   const key = decodeBase64(keyText.trim());

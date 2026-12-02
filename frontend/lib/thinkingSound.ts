@@ -19,12 +19,21 @@ import { createAudioPlayer, AudioPlayer } from "expo-audio";
 // stati va "thinking" → "thinking" rapidamente (es. fallback dal fast path).
 let player: AudioPlayer | null = null;
 let isPlaying = false;
+// RC17 — mentre la voce di Ollenya è in riproduzione il jingle non può
+// ripartire (né per un cambio di stato asincrono ritardato).
+let suppressed = false;
+
+/** Blocca/sblocca il jingle; il blocco lo ferma subito, in modo sincrono. */
+export function setThinkingSuppressed(on: boolean) {
+  suppressed = on;
+  if (on) stopThinkingSound();
+}
 
 /**
  * Avvia il jingle. Idempotente: se già in riproduzione, no-op.
  */
 export function startThinkingSound() {
-  if (isPlaying) return;
+  if (isPlaying || suppressed) return;
   try {
     // require() di un asset locale viene risolto da Metro a runtime in
     // un oggetto con uri/.bundle interno; expo-audio lo accetta.

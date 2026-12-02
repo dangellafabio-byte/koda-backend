@@ -196,8 +196,9 @@ export function LocalMemoryProvider({children}: {children: React.ReactNode}) {
       const session = visible?.session;
       if (!session || !isCurrent(session)) throw Error('Session expired');
       const key = encodeBase64(await Crypto.getRandomBytesAsync(32));
+      // RC17: ricordi + archivio completo delle conversazioni (versione 2).
       const archive = await createBackup(session.account, await session.handle.store.list(),
-        portableCrypto(key, Crypto.getRandomBytesAsync));
+        portableCrypto(key, Crypto.getRandomBytesAsync), await session.handle.store.allTurns());
       if (!isCurrent(session)) throw Error('Session expired');
       const directory = await Directory.pickDirectoryAsync();
       if (!isCurrent(session)) throw Error('Session expired');

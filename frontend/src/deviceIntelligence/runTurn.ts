@@ -29,6 +29,9 @@ import {readUserPreferences, recallImproved} from './userPreferencesStore';
 import {deviceCounters} from './counters';
 import {loadContinuity, type Continuity} from './conversationHistory';
 import type {HistoryTurn} from '../../lib/localMemory/memoryStore';
+import {detectTopics} from './topics';
+import {buildKnowledgeContext, type KnowledgeMeta} from './knowledgeContext';
+import {observeConversationInstructions, readConversationPrefs, conversationStateLine, isBehaviorInstruction, isTopicChange, isLeadRequest} from './conversationPrefs';
 
 export interface DIRunArgs {
   mode: RunSttMode;
@@ -128,6 +131,18 @@ export async function runDeviceIntelligenceTurn(args: DIRunArgs): Promise<void> 
   }
   const recentTurns = continuity.recent.length ? continuity.recent : args.recentTurns;
 
+  // RC17 — istruzioni sul modo di conversare (applicate subito e salvate
+  // sul telefono) + stato del dialogo (temi trattati, domande già fatte).
+  const recentList = recentTurns || [];
+  let convChanges: string[] = [];
+  if (!args.ephemeral) {
+    try {
+      convChanges = await observeConversationInstructions(args.memoryStore, sttResult.text, recentList.filter(r => r.role === 'user').map(r => r.text));
+    } catch {}
+  }
+  const convPrefs = await readConversationPrefs(args.ephemeral ? null : args.memoryStore);
+  const queryTopics = detectTopics(sttResult.text);
+
   // ---------------------- 4. analyzeLocal potenziato ----------------------
   const voice: Voice = {};
   if (sttResult.acoustic) {
@@ -144,7 +159,36 @@ export async function runDeviceIntelligenceTurn(args: DIRunArgs): Promise<void> 
       lunghezzaPreferita: preferences.lunghezzaPreferita,
       stile: preferences.stile,
     },
+    flags: {
+      behavior: isBehaviorInstruction(sttResult.text),
+      topicChange: isTopicChange(sttResult.text),
+      lead: isLeadRequest(sttResult.text),
+      topicCount: queryTopics.length,
+    },
   });
+
+  // RC17 — conoscenza della persona: recupero per argomento su TUTTO
+  // l'archivio indicizzato + ricordi strutturati con la loro storia.
+  let knowledge: {lines: string[]; meta: KnowledgeMeta} = {lines: [], meta: {topics: [], candidates: 0, selected: 0, excluded: 0, bytes: 0, indexed: 0}};
+  if (!args.ephemeral) {
+    try { knowledge = await buildKnowledgeContext(args.memoryStore, sttResult.text, analysis.intent); } catch (e) {
+      console.warn(`[OLLENYA_DI_KNOWLEDGE] failed: ${e}`);
+    }
+  }
+
+  // RC17 — il messaggio definitivo dell'utente si salva SUBITO, prima e
+  // indipendentemente dalla risposta remota (rete giù, app chiusa, voce
+  // interrotta). La risposta si aggiunge dopo, se arriva.
+  const userTs = Date.now();
+  const histMode = args.historyMode ?? (args.mode === 'hf' ? 'hands-free' : 'ptt');
+  if (!args.ephemeral) {
+    try {
+      const b = await args.memoryStore.appendTurns([{ts: userTs, role: 'user', mode: histMode, text: sttResult.text}]);
+      deviceCounters.recordWrites(1, b);
+    } catch (e) {
+      console.warn(`[OLLENYA_DI_MEMORY] user turn write failed: ${e}`);
+    }
+  }
 
   // ---------------------- 5. Packet costruito con prepare() ----------------------
   // Nota: usiamo direttamente prepare() del kit SOLO per rispettare il
@@ -153,16 +197,37 @@ export async function runDeviceIntelligenceTurn(args: DIRunArgs): Promise<void> 
   // lessicale).
   const tokenizer = createBaselineTokenizer();
   const baselinePacket = await prepare(sttResult.text, voice, store, tokenizer);
+  // Composizione (max 8 righe, budget fisso): indicazioni conversazione →
+  // temi (conoscenza) → ricordi generici se mancano i temi → filo recente.
+  const stateLine = conversationStateLine(convPrefs, recentList);
+  const recentLine = continuity.lines.find(l => l.startsWith('Conversazione recente')) || '';
+  const pastLines = continuity.lines.filter(l => !l.startsWith('Conversazione recente'));
+  const ctx: string[] = [];
+  if (stateLine) ctx.push(stateLine);
+  ctx.push(...knowledge.lines);
+  if (!knowledge.lines.length) {
+    ctx.push(...memories.slice(0, 4));
+    ctx.push(...pastLines.slice(0, 2));
+  }
+  const context = ctx.slice(0, recentLine ? 7 : 8);
+  if (recentLine) context.push(recentLine);
   const packet: Packet = {
     ...baselinePacket,
-    // override: ricordi strutturati (max 5) + continuità (max 3), max 8 totali
-    context: [...memories.slice(0, 8 - Math.min(3, continuity.lines.length)), ...continuity.lines.slice(-3)].slice(0, 8),
+    context,
     intent: analysis.intent,              // override: classificatore potenziato
     style: analysis.style,                // override: istruzioni espressive
   };
+  const ctxBytes = context.reduce((a, l) => a + new TextEncoder().encode(l).length, 0);
+  console.log(
+    `[OLLENYA_DI_KNOWLEDGE] intent=${analysis.intent} topics=${knowledge.meta.topics.join(',') || '-'} ` +
+    `candidates=${knowledge.meta.candidates} selected=${knowledge.meta.selected} excluded=${knowledge.meta.excluded} ` +
+    `facts_generic=${knowledge.lines.length ? 0 : Math.min(4, memories.length)} context_items=${context.length} context_bytes=${ctxBytes} ` +
+    `indexed_now=${knowledge.meta.indexed} prefs=${[convPrefs.noName && 'no_nome', convPrefs.variedQuestions && 'domande_varie', convPrefs.lead && 'conduci'].filter(Boolean).join(',') || '-'} ` +
+    `instr=${convChanges.join(',') || '-'}`
+  );
 
   args.callbacks.onPacketReady?.(packet, {
-    memories: memories.length,
+    memories: knowledge.meta.selected || memories.length,
     preferencesUsed: true,
     intent: analysis.intent,
   });
@@ -176,13 +241,10 @@ export async function runDeviceIntelligenceTurn(args: DIRunArgs): Promise<void> 
   });
 
   // ---------------------- 6-7. Stream WS /device/converse-ws ----------------------
-  const userTs = Date.now();
   const persistTurn = async (assistantText: string) => {
-    if (args.ephemeral) return;
+    if (args.ephemeral || !assistantText.trim()) return;
     try {
-      const mode = args.historyMode ?? (args.mode === 'hf' ? 'hands-free' : 'ptt');
-      const turns: HistoryTurn[] = [{ts: userTs, role: 'user', mode, text: sttResult.text}];
-      if (assistantText.trim()) turns.push({ts: Math.max(Date.now(), userTs + 1), role: 'assistant', mode, text: assistantText});
+      const turns: HistoryTurn[] = [{ts: Math.max(Date.now(), userTs + 1), role: 'assistant', mode: histMode, text: assistantText}];
       const bytes = await args.memoryStore.appendTurns(turns);
       deviceCounters.recordWrites(turns.length, bytes);
     } catch (e) {
