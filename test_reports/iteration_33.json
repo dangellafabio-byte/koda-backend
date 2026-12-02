@@ -1,0 +1,48 @@
+{
+  "summary": "RC17 frontend review covering code, unit scripts, bundles and a web smoke test. All 6 requested regression scripts pass: rc17 32/0, rc15 20/0, rc16-3 4/0, rc16-extract 15/0, rc16-8 8/0, rc16-7 8/0. Android and iOS export with --no-bytecode both exit 0 (bundles about 4.1MB and 4.0MB). tsc reports 24 errors in app/index.tsx, the same as the baseline. The packet contract holds: exactly 7 keys, context of 8 items or fewer, and a worst-case stress packet of about 12.6KB (measured the way Python's ensure_ascii counts it), well under 24000. I added the T1 edge script rc17-t1-edge-review.ts: 13 pass and 12 fail. The failures are a crisis-intent SAFETY REGRESSION (7 of 9 crisis phrases are no longer classified 'urgent'; 'non ho più voglia di vivere' comes out as fact_correction), regex false positives and misses in the conversation preferences, a session-preference leak between accounts, and fact history that cannot show the previous value for facts saved before RC17. Review also found: Thinking sound suppression can stay stuck after a barge-in or Lascia andare, and topic false positives/misses. The web preview is still blank because of the PRE-EXISTING expo-sqlite wa-sqlite.wasm resolve error (500). This is not an RC17 regression and is the same as iteration_32. Native features (SQLCipher, metering, Inworld, audio ordering) were not testable here. Deprecated packages: none detected in the RC17 diff.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Web preview", "issue": "PRE-EXISTING: the web bundle returns 500 'Unable to resolve ./wa-sqlite/wa-sqlite.wasm' (expo-sqlite web worker). The page is blank and shows 'Cannot read properties of undefined (reading map)' in LogBox. Not caused by RC17.", "testID": "n/a", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [
+      {"flow": "DI crisis/urgent intent (SAFETY)", "issue": "localIntelligence.ts:56 URGENT_RE no longer matches 'penso al suicidio', 'voglio uccidermi', 'non voglio più vivere', 'mi voglio ammazzare', 'non ce la faccio più a vivere', 'ho pensato di tagliarmi' or 'aiutami, sto male'. All of these return intent ''. 'non ho più voglia di vivere' returns 'fact_correction' because CORRECTION_RE matches 'non ho più' (line 63). The style hint then tells the model to 'take note naturally of the new state'. Only 'voglio morire' and 'farla finita' still match.", "affected_testIDs": []},
+      {"flow": "Thinking sound suppression", "issue": "setThinkingSuppressed(true) is set before createAudioPlayer (index.tsx:4025). It is only cleared in markIdle or at the next DI activation. Three paths remove the player without calling markIdle: barge-in (index.tsx:5283-5289), Lascia andare suspend (5397-5403), and createAudioPlayer/play throwing into the catch at 4056. The watchdog's check `diAudioPlayerRef.current === player` is then false, so suppressed stays true. Every startThinkingSound (index.tsx:2782) outside the DI activation path stays muted until the next DI turn.", "affected_testIDs": []},
+      {"flow": "Fact history prev/now after upgrade", "issue": "memoryStore.ts:121-124 writes only the new value. Facts saved before RC17 have no history row, so their first update gets one event and knowledgeContext.ts:76 (which needs at least 2 events) never shows 'prima … ora …'. firstSeen also shows the update date ('oggi') instead of when the fact was first stated. Reproduced in rc17-t1-edge-review.ts.", "affected_testIDs": []}
+    ],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/frontend/src/deviceIntelligence/__tests__/rc17-t1-edge-review.ts",
+    "/app/frontend/src/deviceIntelligence/__tests__/rc17-knowledge-regression.ts"
+  ],
+  "action_items": [
+    "HIGH (safety): restore crisis coverage in URGENT_RE: suicid, uccider(mi|si), ammazzar(mi|si), non voglio più vivere, non ce la faccio più a vivere, tagliarmi, farmi del male, sparire per sempre, aiutami.*sto male. Also stop CORRECTION_RE's 'non ho più' from overriding crisis wording (URGENT is checked first, so widening URGENT_RE fixes this). Add these phrases to rc17-knowledge-regression.",
+    "Add setThinkingSuppressed(false) to the barge-in player kill (index.tsx ~5283), the Lascia andare suspend (~5397) and the playback catch (~4056). A simpler alternative: unsuppress whenever status leaves 'speaking'.",
+    "memoryStore.change: when an old non-deleted row exists and the history for that key is empty, insert the old value (old.updated_at or the current time) before the new one. Also consider including local_fact_history in backup v2. Right now restore loses the prev/now history and the first-seen dates.",
+    "conversationPrefs NO_NAME: 'basta dire il nome del ristorante' wrongly sets the PERMANENT pref:no_nome, while 'smettila di dire il mio nome' is missed. Require 'mio nome', 'per nome' or 'chiamarmi' rather than any 'nome'.",
+    "conversationPrefs: sessionLeadUntil and sessionAvoid are module globals and are not keyed by account. A 'conduci tu' given by account A applies to account B for 45 minutes and survives eraseAccount. Key them by account, or reset them on account change or erase.",
+    "topics.ts stem issues. False positives: 'piccol' turns 'un piccolo problema' into figli; 'parent' matches 'parentesi' as famiglia; 'corso' turns 'nel corso della giornata' into studio. Misses: 'bici' (4 chars, so whole-word only) misses 'bicicletta'; 'volo' misses 'voli'. 'mi piace' and 'casa' are very generic.",
+    "runTurn.ts: the user turn is written after recallImproved, loadContinuity, prefs, analyzeLocal and buildKnowledgeContext, which includes indexPending(400) inside an exclusive transaction. Write it right after onSttFinal (line 104) so it survives a kill in that window. buildKnowledgeContext already excludes turns via excludeAfterTs.",
+    "runTurn.ts:209-212: when any topic is found, the generic memories and the previous-session continuity lines (pastLines) are dropped completely. Consider keeping one pastLine. Knowledge lines can also repeat utterances already in 'Conversazione recente'.",
+    "keepLiveEntries: a partial AI bubble (deltas but no text_final) is never written locally. After the app comes back from background it stays visible with the truncated text, then disappears after a restart. Consider persisting partial text or marking it as interrupted.",
+    "lascia-andare.tsx:750: the server provider fetch is awaited before the opening phrase, which adds up to 1.5s of latency on slow networks. Consider starting it in parallel with the audio-mode setup.",
+    "perfDiag.ts: fps>130 windows are discarded, so 144Hz devices never log FPS. Use a threshold of about 160 or the display refresh rate.",
+    "MEDIUM (pre-existing): add a lib/localMemoryNative.web.ts stub so the web preview bundles."
+  ],
+  "critical_code_review_comments": [
+    "Packet contract verified: baselinePacket from core.prepare has exactly version, mode, text, context, intent, style and voice, and the override keeps those keys. ctx.slice(0, recentLine ? 7 : 8) plus recentLine gives 8 items or fewer. A worst-case stress test (20 long core facts, 200 turns of about 4000 chars, broad intent) produced about 12.6KB measured as Python ensure_ascii bytes, under 24000. Knowledge bytes stayed within budget (3328/4600 broad, 1602/2300 narrow).",
+    "eraseAccount deletes local_turn_topics, local_index_meta and local_fact_history (memoryStore.ts:168-170). OK.",
+    "Backup v2: validateTurns throws on any invalid turn, which aborts the whole export. Stored turns are trimmed and capped at 4000 chars by appendTurns, so this is safe today. readBackupFull accepts both v1 and v2. Restore is blocked if any local turn exists. That is consistent with the fresh-restore design, but a user who speaks once on a new phone can no longer restore, so the Italian UI message should explain why.",
+    "indexPending(400) runs on every turn. A multi-year archive (for example 50k turns) needs about 125 turns before old topics can be found. Consider indexing in the background when the app starts.",
+    "Lascia andare metering fallback is guarded by cancelled/exitingRef before and after prepare. OK. getIntroAsset with providerOverride falls back to ELEVEN for vento. OK."
+  ],
+  "updated_files": ["/app/frontend/src/deviceIntelligence/__tests__/rc17-t1-edge-review.ts (new test file only)"],
+  "success_rate": {"backend": "n/a (not requested)", "frontend": "Requested regression scripts 6/6 suites (87/87 checks); bundles 2/2; T1 edge script 13/25; web smoke blank (pre-existing)"},
+  "seed_data_creation": "None. All tests use in-memory node:sqlite.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run the scripts with `cd /app/frontend && npx tsx src/deviceIntelligence/__tests__/<file>.ts`. rc17-t1-edge-review.ts documents the expected behaviour for the bugs found; after fixes it should be 25/0. Export with --no-bytecode. The web preview is blocked by expo-sqlite wasm, which is pre-existing. The tsc baseline in app/index.tsx is 24 errors.",
+  "rca_of_issue": "Safety: in RC17 URGENT_RE was narrowed to avoid 'adesso/ora/subito' false positives, but generic crisis terms were dropped along with them. The new CORRECTION_RE 'non ho più' then catches some crisis phrasing. Thinking: suppression is cleared only in markIdle, and the other player-removal paths bypass markIdle."
+}

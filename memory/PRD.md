@@ -82,3 +82,13 @@ App Ollenya (iOS/Android, Expo + FastAPI + MongoDB + Railway) di supporto emotiv
 - Inworld TTS in PTT/HF col selettore A/B (Railway 209f2186); text_only per scrittura (Railway 2832e9f5, rollback 209f2186 → aa70fcae).
 - Memoria locale completata: local_turns SQLCipher, continuità lungo periodo, ricordi espliciti silenziosi, scrittura via DI, memory_writes reale. Commit 9b79f6a7.
 - Base d'oro RC14 (503fc421, tag ollenya-ios-golden-rc14) intatta. Nessuna build/OTA. Dettagli: memory/ARCHITETTURA_VERIFICA.md
+
+## RC17 (2 dic 2026) — Conoscenza locale della persona
+- Indice per argomento (SQLCipher `local_turn_topics`) su tutto l'archivio, incrementale; dizionario italiano di sinonimi (`src/deviceIntelligence/topics.ts`).
+- Recupero multi-tema con date, storia dei ricordi prima/ora (`local_fact_history`), quadro complessivo dai temi ricorrenti (`knowledgeContext.ts`).
+- Intenti contestuali (riflessione, quadro, evoluzione, correzione, cambio tema, urgenza reale incl. frasi di crisi) in `localIntelligence.ts`.
+- Preferenze conversazione persistenti (no nome, domande varie) + stato sessione per account (`conversationPrefs.ts`).
+- Messaggio utente salvato subito; risposte interrotte salvate; niente fumetti vuoti; refresh timeline non cancella turno in corso.
+- Thinking fermato in modo sincrono prima della voce. Backup v2 cifrato con conversazioni. FPS diag corretto.
+- Lascia andare: provider letto dal server; verifica metering Android con recorder di riserva; log OLLENYA_LA_VOICE / OLLENYA_LA_METER.
+- Pendenti: modello semantico on-device (richiede build nativa), prompt backend "1-2 frasi" (serve autorizzazione deploy), voce maschile Inworld, prove su dispositivo.
