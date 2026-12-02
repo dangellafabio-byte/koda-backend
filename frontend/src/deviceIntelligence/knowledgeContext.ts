@@ -58,7 +58,7 @@ export async function buildKnowledgeContext(
 ): Promise<{lines: string[]; meta: KnowledgeMeta}> {
   const now = opts.now ?? Date.now();
   let indexed = 0;
-  try { indexed = await store.indexPending(400); } catch {}
+  try { indexed = await store.indexPending(2000); } catch {}
   const broad = BROAD.has(intent);
   const budget = broad ? 4600 : 2300;
 

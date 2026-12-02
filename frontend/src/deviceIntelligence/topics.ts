@@ -12,14 +12,14 @@
  */
 
 export const TOPICS: Record<string, {label: string; stems: string[]}> = {
-  figli: {label: 'figli', stems: ['figli', 'bambin', 'bimb', 'piccol', 'neonat', 'scuola materna', 'asilo']},
+  figli: {label: 'figli', stems: ['figli', 'bambin', 'bimb', 'neonat', 'scuola materna', 'asilo']},
   partner: {label: 'relazione di coppia', stems: ['compagn', 'partner', 'moglie', 'marito', 'fidanzat', 'ragazza', 'ragazzo', 'relazion', 'coppia', 'convivenz']},
-  famiglia: {label: 'famiglia', stems: ['famigli', 'madre', 'mamma', 'padre', 'papa', 'genitor', 'sorell', 'fratell', 'nonn', 'zia', 'zio', 'cugin', 'nipot', 'suocer', 'parent']},
+  famiglia: {label: 'famiglia', stems: ['famigli', 'madre', 'mamma', 'padre', 'papa', 'genitor', 'sorell', 'fratell', 'nonn', 'zia', 'zio', 'cugin', 'nipot', 'suocer', 'parenti']},
   lavoro: {label: 'lavoro', stems: ['lavor', 'ufficio', 'azienda', 'impiego', 'professio', 'mestiere', 'carriera', 'progetto', 'cliente', 'turno', 'stipendio', 'contratto', 'licenzia', 'assunt', 'colloquio', 'riunion']},
   capo: {label: 'responsabile e colleghi', stems: ['capo', 'responsabil', 'superior', 'direttor', 'manager', 'titolar', 'dirigent', 'collegh', 'datore']},
   moto: {label: 'moto e motori', stems: ['moto', 'motocicl', 'motor', 'centaur', 'casco', 'pista', 'ducati', 'harley', 'yamaha', 'kawasaki', 'honda', 'cilindrat']},
   passioni: {label: 'passioni e tempo libero', stems: ['passion', 'hobby', 'tempo libero', 'appassion', 'mi piace', 'adoro', 'suono', 'chitarr', 'pittur', 'leggere', 'libri', 'cucina']},
-  sport: {label: 'sport', stems: ['sport', 'palestr', 'corsa', 'correre', 'calcio', 'nuoto', 'bici', 'allenament', 'tennis', 'montagn', 'escursion']},
+  sport: {label: 'sport', stems: ['sport', 'palestr', 'corsa', 'correre', 'calcio', 'nuoto', 'bici', 'bicicl', 'allenament', 'tennis', 'montagn', 'escursion']},
   salute: {label: 'salute', stems: ['salute', 'malat', 'medic', 'ospedal', 'dolor', 'stanchezz', 'dormire', 'sonno', 'insonni', 'terapi', 'visita']},
   emozioni: {label: 'stato emotivo', stems: ['triste', 'ansia', 'ansios', 'paura', 'rabbia', 'arrabbiat', 'felice', 'contento', 'stress', 'preoccup', 'depress', 'solitudin', 'sereno', 'tension', 'nervos']},
   amici: {label: 'amicizie', stems: ['amic', 'amicizi', 'compagnia']},
@@ -27,8 +27,8 @@ export const TOPICS: Record<string, {label: string; stems: string[]}> = {
   animali: {label: 'animali', stems: ['cane', 'gatt', 'cagnolin', 'animal', 'cucciol', 'coniglio', 'cavall']},
   soldi: {label: 'situazione economica', stems: ['soldi', 'denaro', 'debit', 'spese', 'risparm', 'economic', 'bollett', 'pagare']},
   tempo: {label: 'tempo e impegni', stems: ['tempo', 'impegn', 'orari', 'stanco', 'non ho tempo', 'giornat', 'routine']},
-  viaggi: {label: 'viaggi', stems: ['viagg', 'vacanz', 'ferie', 'partir', 'volo']},
-  studio: {label: 'studio', stems: ['studi', 'univers', 'esame', 'esami', 'laurea', 'corso']},
+  viaggi: {label: 'viaggi', stems: ['viagg', 'vacanz', 'ferie', 'partir', 'volo', 'voli', 'aereo']},
+  studio: {label: 'studio', stems: ['studi', 'univers', 'esame', 'esami', 'laurea', 'corso di', 'lezion']},
 };
 
 export function norm(s: string): string {

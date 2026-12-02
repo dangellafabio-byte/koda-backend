@@ -95,7 +95,7 @@ function fpsTick() {
     const fps = (fpsFrames / elapsed) * 1000;
     // RC17 — finestre non valide (ritorno da background, burst di frame
     // accumulati, orologio sospeso): scartate invece di loggare FPS falsi.
-    if (fps > 130 || elapsed > FPS_WINDOW_MS * 3) {
+    if (fps > 250 || elapsed > FPS_WINDOW_MS * 3) {
       fpsFrames = 0;
       fpsWindowStart = now;
       fpsRafHandle = requestAnimationFrame(fpsTick);

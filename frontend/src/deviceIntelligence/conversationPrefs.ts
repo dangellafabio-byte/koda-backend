@@ -15,14 +15,16 @@ import {detectTopics, topicLabel, TOPICS, norm} from './topics';
 
 export type ConversationPrefs = {noName: boolean; variedQuestions: boolean; lead: boolean; avoidTopics: string[]};
 
-const NO_NAME = /(non|smetti di|basta) (mi )?(chiamar ?mi|chiamare|ripetere|dire|usare)[^.?!]{0,30}\bnome\b|\bnon (continuare a |stare a )?(chiamarmi|dire il mio nome)/;
+const NO_NAME = /(non|smetti(la)? di|basta) (continuamente |sempre |piu )?(chiamarmi|chiamar mi)( [a-z]+){0,2} per nome|(non|smetti(la)? di|basta|evita di) (continuare a |stare a )?(dire|usare|ripetere) (sempre |continuamente )?(il )?mio nome|non chiamarmi (piu |sempre |continuamente )?per nome/;
 const YES_NAME = /(chiamami pure per nome|puoi (usare|dire) il mio nome)/;
 const VARIED = /domande (diverse|differenti|su (altri|argomenti|altre|cose) )|(non|smetti di) (farmi|fare) (sempre )?(le stesse|la stessa|sempre) (domand|cos)|cambia (spesso )?argomento|argomenti (diversi|differenti)|sempre (lo stesso|sullo stesso) (tema|argomento)/;
 const LEAD = /(conduci tu|guida tu|decidi tu (cosa|di cosa)|fammi tu (le )?domande|fammi (delle |qualche )?domande|voglio che mi fai (delle )?domande|chiedimi (tu|qualcosa)|conoscermi meglio|intervistami)/;
 const TOPIC_CHANGE = /(passiamo oltre|andiamo oltre|cambiamo argomento|parliamo d ?altro|altro argomento|prossimo argomento|basta con questo|lasciamo stare questo|passa (ad|a un) altr)/;
 
-let sessionLeadUntil = 0;
-let sessionAvoid: {topic: string; until: number}[] = [];
+// Stato di sessione PER ACCOUNT (non condiviso tra account diversi).
+const sessionLead = new Map<string, number>();
+const sessionAvoidMap = new Map<string, {topic: string; until: number}[]>();
+const acc = (store: MemoryStore | null) => (store as any)?.account || '';
 const SESSION_MS = 45 * 60_000;
 
 async function setPref(store: MemoryStore, key: string, value: string | null) {
@@ -45,13 +47,22 @@ export async function observeConversationInstructions(store: MemoryStore | null,
     if (store && YES_NAME.test(n)) { await setPref(store, 'pref:no_nome', null); changed.push('nome_ok'); }
     if (store && VARIED.test(n)) { await setPref(store, 'pref:domande_varie', '1'); changed.push('domande_varie'); }
   } catch {}
-  if (LEAD.test(n)) { sessionLeadUntil = now + SESSION_MS; changed.push('conduci'); }
+  const a = acc(store);
+  if (LEAD.test(n)) { sessionLead.set(a, now + SESSION_MS); changed.push('conduci'); }
   if (TOPIC_CHANGE.test(n)) {
     const prev = recentUserTexts.slice(-3).flatMap(t => detectTopics(t));
-    for (const t of new Set(prev)) sessionAvoid.push({topic: t, until: now + SESSION_MS});
+    const list = sessionAvoidMap.get(a) || [];
+    for (const t of new Set(prev)) list.push({topic: t, until: now + SESSION_MS});
+    sessionAvoidMap.set(a, list);
     changed.push('cambio_argomento');
   }
   return changed;
+}
+
+/** Da chiamare alla cancellazione dell'account. */
+export function clearConversationSession(store: MemoryStore | null) {
+  sessionLead.delete(acc(store));
+  sessionAvoidMap.delete(acc(store));
 }
 
 export function isTopicChange(text: string) { return TOPIC_CHANGE.test(norm(text)); }
@@ -70,8 +81,10 @@ export async function readConversationPrefs(store: MemoryStore | null, now = Dat
       if (f.key === 'pref:domande_varie') variedQuestions = f.value === '1';
     }
   } catch {}
-  sessionAvoid = sessionAvoid.filter(a => a.until > now);
-  return {noName, variedQuestions, lead: sessionLeadUntil > now, avoidTopics: [...new Set(sessionAvoid.map(a => a.topic))]};
+  const a = acc(store);
+  const avoid = (sessionAvoidMap.get(a) || []).filter(x => x.until > now);
+  sessionAvoidMap.set(a, avoid);
+  return {noName, variedQuestions, lead: (sessionLead.get(a) || 0) > now, avoidTopics: [...new Set(avoid.map(x => x.topic))]};
 }
 
 /** Riga di contesto con preferenze e stato del dialogo (vuota se non serve). */

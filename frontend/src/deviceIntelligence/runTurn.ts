@@ -131,6 +131,22 @@ export async function runDeviceIntelligenceTurn(args: DIRunArgs): Promise<void> 
   }
   const recentTurns = continuity.recent.length ? continuity.recent : args.recentTurns;
 
+  // RC17 — il messaggio definitivo dell'utente si salva SUBITO, prima e
+  // indipendentemente dalla risposta remota (rete giù, app chiusa, voce
+  // interrotta). La risposta si aggiunge dopo, se arriva.
+  const userTs = Date.now();
+  const histMode = args.historyMode ?? (args.mode === 'hf' ? 'hands-free' : 'ptt');
+  if (!args.ephemeral) {
+    try {
+      const b = await args.memoryStore.appendTurns([{ts: userTs, role: 'user', mode: histMode, text: sttResult.text}]);
+      deviceCounters.recordWrites(1, b);
+    } catch (e) {
+      console.warn(`[OLLENYA_DI_MEMORY] user turn write failed: ${e}`);
+    }
+  }
+
+
+
   // RC17 — istruzioni sul modo di conversare (applicate subito e salvate
   // sul telefono) + stato del dialogo (temi trattati, domande già fatte).
   const recentList = recentTurns || [];
@@ -171,22 +187,8 @@ export async function runDeviceIntelligenceTurn(args: DIRunArgs): Promise<void> 
   // l'archivio indicizzato + ricordi strutturati con la loro storia.
   let knowledge: {lines: string[]; meta: KnowledgeMeta} = {lines: [], meta: {topics: [], candidates: 0, selected: 0, excluded: 0, bytes: 0, indexed: 0}};
   if (!args.ephemeral) {
-    try { knowledge = await buildKnowledgeContext(args.memoryStore, sttResult.text, analysis.intent); } catch (e) {
+    try { knowledge = await buildKnowledgeContext(args.memoryStore, sttResult.text, analysis.intent, {excludeAfterTs: userTs}); } catch (e) {
       console.warn(`[OLLENYA_DI_KNOWLEDGE] failed: ${e}`);
-    }
-  }
-
-  // RC17 — il messaggio definitivo dell'utente si salva SUBITO, prima e
-  // indipendentemente dalla risposta remota (rete giù, app chiusa, voce
-  // interrotta). La risposta si aggiunge dopo, se arriva.
-  const userTs = Date.now();
-  const histMode = args.historyMode ?? (args.mode === 'hf' ? 'hands-free' : 'ptt');
-  if (!args.ephemeral) {
-    try {
-      const b = await args.memoryStore.appendTurns([{ts: userTs, role: 'user', mode: histMode, text: sttResult.text}]);
-      deviceCounters.recordWrites(1, b);
-    } catch (e) {
-      console.warn(`[OLLENYA_DI_MEMORY] user turn write failed: ${e}`);
     }
   }
 
@@ -205,9 +207,12 @@ export async function runDeviceIntelligenceTurn(args: DIRunArgs): Promise<void> 
   const ctx: string[] = [];
   if (stateLine) ctx.push(stateLine);
   ctx.push(...knowledge.lines);
-  if (!knowledge.lines.length) {
-    ctx.push(...memories.slice(0, 4));
-    ctx.push(...pastLines.slice(0, 2));
+  if (!knowledge.lines.length) ctx.push(...memories.slice(0, 4));
+  // Continuità con sessioni precedenti: aggiunta se c'è posto e non duplica.
+  const joined = ctx.join(' ');
+  for (const l of pastLines.slice(0, 2)) {
+    const quote = (l.match(/«(.{0,60})/) || [])[1] || l;
+    if (ctx.length < 7 && !joined.includes(quote)) ctx.push(l);
   }
   const context = ctx.slice(0, recentLine ? 7 : 8);
   if (recentLine) context.push(recentLine);
@@ -252,10 +257,19 @@ export async function runDeviceIntelligenceTurn(args: DIRunArgs): Promise<void> 
     }
   };
 
+  // RC17: una risposta interrotta a metà resta nella cronologia (marcata).
+  let finalized = false;
+  let partial = '';
+  const savePartial = async () => {
+    if (finalized || !partial.trim()) return;
+    finalized = true;
+    await persistTurn(partial.trim() + ' …');
+  };
   await new Promise<void>((resolve) => {
     const session = openDeviceStream(packet, {
-      onTextDelta: args.callbacks.onTextDelta,
+      onTextDelta: (d: string) => { partial += d; args.callbacks.onTextDelta?.(d); },
       onTextFinal: async (text, usage) => {
+        finalized = true;
         const latency = Date.now() - t0;
         deviceCounters.recordTurn({
           input_tokens: usage.input_tokens,
@@ -281,8 +295,8 @@ export async function runDeviceIntelligenceTurn(args: DIRunArgs): Promise<void> 
       },
       onAudioChunk: args.callbacks.onAudioChunk,
       onAudioEnd: args.callbacks.onAudioEnd,
-      onError: (m) => { args.callbacks.onError?.(m); resolve(); },
-      onClose: (r) => { args.callbacks.onClose?.(r); resolve(); },
+      onError: (m) => { void savePartial(); args.callbacks.onError?.(m); resolve(); },
+      onClose: (r) => { void savePartial(); args.callbacks.onClose?.(r); resolve(); },
     }, {textOnly: !!args.textOnly});
     // Se chiuso subito (es. token scaduto) risolviamo comunque
     setTimeout(() => { if (session.closed) resolve(); }, 100);

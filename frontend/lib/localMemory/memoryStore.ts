@@ -119,6 +119,12 @@ export class MemoryStore {
         const old = facts[0];
         const [next] = applyChange(facts, change);
         await this.writeFact(tx, next);
+        if (old && !old.deleted && old.value !== next.value) {
+          // Ricordo nato prima di RC17 (senza storia): conserva il valore
+          // precedente come "prima" (data reale non nota).
+          const h = await tx.getAllAsync('SELECT 1 FROM local_fact_history WHERE account=? AND key=? LIMIT 1', this.account, old.key);
+          if (!h.length) await tx.runAsync('INSERT INTO local_fact_history(account,key,value,ts,deleted) VALUES(?,?,?,?,?)', this.account, old.key, old.value, Date.now() - 1, 0);
+        }
         if (!old || old.value !== next.value || old.deleted !== next.deleted) {
           await tx.runAsync('INSERT INTO local_fact_history(account,key,value,ts,deleted) VALUES(?,?,?,?,?)', this.account, next.key, next.value, Date.now(), Number(next.deleted));
         }

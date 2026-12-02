@@ -52,7 +52,7 @@ const REQUEST_RE = /^(posso|puoi|vuoi|dammi|mi dai|fammi|aiutami|ricordami|dimmi
 // RC17: "solo" da solo non è una confidenza ("solo una cosa"); serve contesto.
 const CONFESSION_RE = /(mi sento|sono triste|ho paura|ansia|piango|non ce la faccio|solitudine|mi sento sol[oa]|sono sol[oa]|vuoto dentro|rabbia|dolore|disperat|insopportabile|stanco di tutto)/i;
 // RC17: urgenza EFFETTIVA. "adesso", "ora", "subito" da soli non lo sono.
-const URGENT_RE = /(emergenza|è urgente|urgente|aiutami subito|aiuto!|chiama(te)? (un'?ambulanza|il 118|il 112|aiuto)|non respiro|sto malissimo|voglio morire|farla finita|farmi del male|mi voglio fare del male|togliermi la vita)/i;
+const URGENT_RE = /(emergenza|è urgente|urgente|aiutami subito|aiuto!|aiutami,? sto male|chiama(te)? (un'?ambulanza|il 118|il 112|aiuto)|non respiro|sto malissimo|voglio morire|vorrei morire|farla finita|suicid|uccidermi|ammazzarmi|mi voglio ammazzare|togliermi la vita|farmi del male|mi voglio fare del male|tagliarmi|non voglio più vivere|voglia di vivere|non ce la faccio più a vivere|sparire per sempre)/i;
 const CELEBRATION_RE = /(evviva|finalmente|celebr|festegg|wow|bellissim|magnific|orgoglios|che bello)/i;
 const REASSURANCE_RE = /(è vero che|è normale|dimmi che|mi confermi|ho fatto bene|dici che|pensi che)/i;
 const REFLECTION_RE = /(secondo te come sono|come sono fatt|cosa pensi di me|che (ne )?pensi di me|opinione su di me|tua opinione|descrivimi|che persona sono|come mi vedi|quadro (generale )?(della mia persona|di me|su di me)|chi sono (io )?per te|riflessione su di me|parlami di me|come mi descriveresti|che idea ti sei fatt)/i;

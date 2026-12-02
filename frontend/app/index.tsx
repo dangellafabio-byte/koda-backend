@@ -2778,6 +2778,9 @@ export default function Taccuino() {
     const userIsInTextScreen = viewMode === "reading" || inputMode === "text";
     // Keep the Android manual turn on a single playback owner.
     const manualAndroid = Platform.OS === "android" && !handsFreeRef.current;
+    // RC17: se nessuna voce è in riproduzione (anche dopo barge-in, uscita
+    // verso Lascia andare o errore audio) il blocco del jingle si scioglie.
+    if (status !== "speaking" && !diAudioPlayerRef.current) setThinkingSuppressed(false);
     if (isThinking && !userIsInTextScreen && !manualAndroid) {
       startThinkingSound();
     } else {
