@@ -13,7 +13,7 @@
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const platformOS = (): string => { try { return require('react-native').Platform.OS; } catch { return 'node'; } };
 
-export type SemanticState = 'idle' | 'waiting_wifi' | 'no_space' | 'downloading' | 'loading' | 'ready' | 'error';
+export type SemanticState = 'idle' | 'waiting_wifi' | 'no_space' | 'downloading' | 'loading' | 'ready' | 'error' | 'unsupported';
 
 type Embedder = {embed: (t: string) => Promise<Float32Array>; dispose: () => void};
 
@@ -50,6 +50,78 @@ async function freeBytes(): Promise<number> {
   } catch { return Number.MAX_SAFE_INTEGER; }
 }
 
+/* ------------------------------------------------------------------
+ * RC18.1 — Protezione da crash NATIVI (non intercettabili da try/catch).
+ * Prima di ogni operazione nativa rischiosa (caricamento, prova, inferenza)
+ * scriviamo su disco un marcatore "in corso"; lo cancelliamo a operazione
+ * conclusa. Se all'avvio successivo il marcatore è ancora presente, l'app è
+ * morta DENTRO il codice nativo: il percorso viene disattivato
+ * PERMANENTEMENTE per quella variante e Ollenya resta sulla ricerca
+ * lessicale locale. Il percorso difettoso non viene più avviato.
+ * ------------------------------------------------------------------ */
+export const SEMANTIC_VARIANT = 'paraphrase-multilingual-minilm-l12-v2/xnnpack_8da4w';
+type Guard = {variant: string; pending?: 'load' | 'infer' | null; crashes?: number; disabled?: boolean};
+let guardPath: string | null = null;
+let guardMem: Guard = {variant: SEMANTIC_VARIANT};
+let guardSlot: {get: () => Promise<string | null>; put: (v: string) => Promise<void>} | null = null;
+/** Solo per test: sostituisce l'archivio del marcatore. */
+export function __setGuardStorage(slot: typeof guardSlot) { guardSlot = slot; }
+async function storage() {
+  if (guardSlot) return guardSlot;
+  const FS = await import('expo-file-system/legacy');
+  guardPath = guardPath || `${FS.documentDirectory}ollenya_semantic_guard.json`;
+  const path = guardPath;
+  guardSlot = {
+    get: async () => { try { const i = await FS.getInfoAsync(path); return i.exists ? await FS.readAsStringAsync(path) : null; } catch { return null; } },
+    put: async (v: string) => { await FS.writeAsStringAsync(path, v); },
+  };
+  return guardSlot;
+}
+async function readGuard(): Promise<Guard> {
+  try {
+    const raw = await (await storage()).get();
+    const g = raw ? JSON.parse(raw) as Guard : null;
+    guardMem = g && g.variant === SEMANTIC_VARIANT ? g : {variant: SEMANTIC_VARIANT};
+  } catch { guardMem = {variant: SEMANTIC_VARIANT}; }
+  return guardMem;
+}
+async function writeGuard(g: Guard) { guardMem = g; await (await storage()).put(JSON.stringify(g)); }
+async function markPending(phase: 'load' | 'infer') { if (guardMem.pending !== phase) await writeGuard({...guardMem, pending: phase}); }
+async function clearPending() { if (guardMem.pending) await writeGuard({...guardMem, pending: null}); }
+
+/** Esito del controllo all'avvio: true = il percorso nativo può partire. */
+export async function checkNativeGuard(): Promise<boolean> {
+  const g = await readGuard();
+  if (g.disabled) return false;
+  if (g.pending) {
+    // L'avvio precedente è terminato dentro il codice nativo.
+    const crashes = (g.crashes || 0) + 1;
+    // Crash durante caricamento/prova: disattiva subito. Durante
+    // l'inferenza: tollera UN episodio (es. app chiusa dal sistema).
+    const disabled = g.pending === 'load' || crashes >= 2;
+    await writeGuard({variant: SEMANTIC_VARIANT, pending: null, crashes, disabled});
+    console.log(`[OLLENYA_SEMANTIC] crash nativo rilevato in fase ${g.pending} (n=${crashes}) → ${disabled ? 'modello DISATTIVATO su questo dispositivo, fallback lessicale' : 'nuovo tentativo protetto'}`);
+    return !disabled;
+  }
+  return true;
+}
+
+/** Rimuove file di varianti precedenti (es. Core ML) dalla cache della libreria. */
+async function purgeStaleVariants() {
+  try {
+    const FS = await import('expo-file-system/legacy');
+    const dir = `${FS.documentDirectory}react-native-executorch/`;
+    const info = await FS.getInfoAsync(dir);
+    if (!info.exists) return;
+    for (const f of await FS.readDirectoryAsync(dir)) {
+      if (/coreml|vulkan|xnnpack_fp32/i.test(f)) {
+        await FS.deleteAsync(dir + f, {idempotent: true});
+        console.log(`[OLLENYA_SEMANTIC] rimossa variante non usata: ${f}`);
+      }
+    }
+  } catch {}
+}
+
 function scheduleRetry(ms: number) {
   if (retryTimer) clearTimeout(retryTimer);
   retryTimer = setTimeout(() => { retryTimer = null; void ensureSemanticModel(); }, ms);
@@ -61,10 +133,17 @@ export function ensureSemanticModel(): Promise<void> {
   if (starting) return starting;
   starting = (async () => {
     try {
+      if (!(await checkNativeGuard())) { set('unsupported'); return; }
       const rne: any = await import('react-native-executorch');
       try { rne.setTelemetryEnabled?.(false); } catch {}
       const variants = rne.models.textEmbeddings.PARAPHRASE_MULTILINGUAL_MINILM_L12_V2;
-      const config = platformOS() === 'ios' ? variants.COREML_INT8 : variants.XNNPACK_8DA4W;
+      // RC18.1: XNNPACK (CPU, ARM64) su iOS E Android. Core ML è escluso:
+      // sulla build 10349 (iPhone 13 Pro, iOS 27.2.1) il percorso
+      // ExecuTorch → Core ML → Espresso → BNNS leggeva oltre il buffer con
+      // input a lunghezza dinamica. Il backend Core ML non è più nemmeno
+      // compilato nell'app (package.json → "react-native-executorch").
+      const config = variants.XNNPACK_8DA4W;
+      void purgeStaleVariants();
       // Se è già in cache il download è immediato (nessun traffico).
       let local: any = null;
       if (!(await onWifi())) {
@@ -98,16 +177,20 @@ export function ensureSemanticModel(): Promise<void> {
       } finally { try { netSub?.remove(); } catch {} }
       set('loading', 1);
       let e: Embedder;
+      await markPending('load');
       try {
         e = await rne.createTextEmbedder(local);
-        const probe = await e.embed('prova');
-        if (!probe || probe.length !== EMBED_DIM) throw Error(`dimensione inattesa ${probe?.length}`);
+        const probe = await e.embed('Oggi ho parlato con mia figlia del lavoro.');
+        if (!probe || probe.length !== EMBED_DIM || !Number.isFinite(probe[0])) throw Error(`uscita inattesa ${probe?.length}`);
       } catch (err) {
         // File corrotto → un solo nuovo download completo.
         console.log(`[OLLENYA_SEMANTIC] verifica fallita (${String(err)}) → riscarico`);
         local = await rne.download(config, {forceDownload: true, signal: abort.signal});
         e = await rne.createTextEmbedder(local);
+        const probe = await e.embed('Oggi ho parlato con mia figlia del lavoro.');
+        if (!probe || probe.length !== EMBED_DIM) throw Error(`uscita inattesa dopo riscarico ${probe?.length}`);
       }
+      await clearPending();
       embedder = e;
       set('ready', 1);
       console.log('[OLLENYA_SEMANTIC] modello pronto (sul telefono)');
@@ -133,9 +216,18 @@ export async function embedText(text: string): Promise<Int8Array | null> {
   const e = embedder;
   const t = (text || '').trim();
   if (!e || !t) return null;
-  const run = busy.then(() => e.embed(t.slice(0, 1000)));
+  const run = busy.then(async () => {
+    await markPending('infer');
+    const v = await e.embed(t.slice(0, 1000));
+    await clearPending();
+    return v;
+  });
   busy = run.catch(() => null);
-  try { return quantize(await run); } catch { return null; }
+  try {
+    const v = await run;
+    if (!v || v.length !== EMBED_DIM) return null;
+    return quantize(v);
+  } catch { try { await clearPending(); } catch {} return null; }
 }
 
 export function quantize(v: Float32Array): Int8Array {
