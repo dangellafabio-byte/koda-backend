@@ -3918,6 +3918,7 @@ export default function Taccuino() {
             ts: e.timestamp ? new Date(e.timestamp).getTime() : undefined,
           }));
           let diFinalText = "";
+          let diLowConfidence = false;
           let diAudioParts: string[] = [];
           let diAudioEnded = false;
           // Stop controller per PTT release.
@@ -3976,7 +3977,8 @@ export default function Taccuino() {
                 }
                 console.log(`[OLLENYA_DI_18.3] text_final in=${usage.input_tokens} out=${usage.output_tokens} text_len=${text.length}`);
                 // RC15: memoria locale anche in PTT/HF (prima solo legacy).
-                if (localFinalText) observeLocalMemory(localFinalText);
+                // RC17.1: mai da una trascrizione a bassa affidabilità.
+                if (localFinalText && !diLowConfidence) observeLocalMemory(localFinalText);
               },
               onAudioChunk: (_mime, base64) => {
                 diAudioParts.push(base64);
@@ -4070,6 +4072,7 @@ export default function Taccuino() {
                 }
               },
               onPacketReady: (_packet, meta) => {
+                diLowConfidence = !!meta.lowConfidence;
                 console.log(`[OLLENYA_DI_18.3] packet intent=${meta.intent} memories=${meta.memories} prefs=${meta.preferencesUsed}`);
               },
               onSttUnavailable: (reason) => {

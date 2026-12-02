@@ -33,6 +33,9 @@ import {detectTopics} from './topics';
 import {buildKnowledgeContext, type KnowledgeMeta} from './knowledgeContext';
 import {observeConversationInstructions, readConversationPrefs, conversationStateLine, isBehaviorInstruction, isTopicChange, isLeadRequest} from './conversationPrefs';
 
+/** Sotto questa confidenza (se fornita dal sistema) la frase non crea ricordi. */
+export const LOW_CONFIDENCE = 0.3;
+
 export interface DIRunArgs {
   mode: RunSttMode;
   account: string;
@@ -49,7 +52,7 @@ export interface DIRunArgs {
   stopController?: SttStopController;
   callbacks: DeviceStreamCallbacks & {
     onSttFinal?: (text: string, acoustic?: any) => void;
-    onPacketReady?: (packet: Packet, meta: {memories: number; preferencesUsed: boolean; intent: string}) => void;
+    onPacketReady?: (packet: Packet, meta: {memories: number; preferencesUsed: boolean; intent: string; lowConfidence?: boolean}) => void;
     onSttUnavailable?: (reason: string) => void;
   };
   /** Timeout totale della fase STT (ms). Default 45s. */
@@ -135,7 +138,12 @@ export async function runDeviceIntelligenceTurn(args: DIRunArgs): Promise<void> 
   // indipendentemente dalla risposta remota (rete giù, app chiusa, voce
   // interrotta). La risposta si aggiunge dopo, se arriva.
   const userTs = Date.now();
-  const histMode = args.historyMode ?? (args.mode === 'hf' ? 'hands-free' : 'ptt');
+  // RC17.1 — trascrizione a bassa affidabilità: si salva nella cronologia
+  // (marcata ":incerto"), ma NON diventa ricordo permanente né entra
+  // nell'indice per argomento; Ollenya chiede conferma con naturalezza.
+  const conf = sttResult.confidence;
+  const lowConfidence = !args.textOverride && typeof conf === 'number' && conf > 0 && conf < LOW_CONFIDENCE;
+  const histMode = (args.historyMode ?? (args.mode === 'hf' ? 'hands-free' : 'ptt')) + (lowConfidence ? ':incerto' : '');
   if (!args.ephemeral) {
     try {
       const b = await args.memoryStore.appendTurns([{ts: userTs, role: 'user', mode: histMode, text: sttResult.text}]);
@@ -151,7 +159,7 @@ export async function runDeviceIntelligenceTurn(args: DIRunArgs): Promise<void> 
   // sul telefono) + stato del dialogo (temi trattati, domande già fatte).
   const recentList = recentTurns || [];
   let convChanges: string[] = [];
-  if (!args.ephemeral) {
+  if (!args.ephemeral && !lowConfidence) {
     try {
       convChanges = await observeConversationInstructions(args.memoryStore, sttResult.text, recentList.filter(r => r.role === 'user').map(r => r.text));
     } catch {}
@@ -220,7 +228,9 @@ export async function runDeviceIntelligenceTurn(args: DIRunArgs): Promise<void> 
     ...baselinePacket,
     context,
     intent: analysis.intent,              // override: classificatore potenziato
-    style: analysis.style,                // override: istruzioni espressive
+    style: lowConfidence
+      ? `${analysis.style}; trascrizione vocale incerta: se il senso non è chiaro, chiedi conferma con naturalezza invece di dare per certo ciò che hai capito`
+      : analysis.style,
   };
   const ctxBytes = context.reduce((a, l) => a + new TextEncoder().encode(l).length, 0);
   console.log(
@@ -235,7 +245,9 @@ export async function runDeviceIntelligenceTurn(args: DIRunArgs): Promise<void> 
     memories: knowledge.meta.selected || memories.length,
     preferencesUsed: true,
     intent: analysis.intent,
+    lowConfidence,
   });
+  if (lowConfidence) console.log(`[OLLENYA_DI_STT] confidenza bassa (${conf}) → niente ricordi permanenti da questa frase`);
 
   // Aggiorna contatori con metriche locali (memory_reads = store.stats.reads)
   deviceCounters.recordTurn({

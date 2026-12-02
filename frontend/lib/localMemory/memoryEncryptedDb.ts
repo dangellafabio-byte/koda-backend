@@ -60,6 +60,9 @@ export async function openEncryptedMemory(platform:CipherPlatform,account:string
   const database=serializedDatabase(conn);
   const store=new MemoryStore(database,account);
   await store.init();
+  // RC17.1 — indicizza in sottofondo anche TUTTE le conversazioni salvate
+  // prima dell'aggiornamento (a blocchi, senza bloccare l'avvio).
+  void (async()=>{try{let n=0,total=0;do{n=await store.indexPending(1000);total+=n;await new Promise(r=>setTimeout(r,50));}while(n>0);if(total)console.log(`[OLLENYA_DI_INDEX] archivio indicizzato: ${total} messaggi`);}catch(e){console.warn(`[OLLENYA_DI_INDEX] backfill failed: ${e}`);}})();
   return {store,close:database.close};
  }catch(e){await conn.closeAsync();throw e;}
 }

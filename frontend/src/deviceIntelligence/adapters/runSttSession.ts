@@ -24,6 +24,8 @@ export interface SttResult {
   onDeviceConfirmed: boolean;
   /** Fonte delle feature acustiche: 'native-ios' (installTap), 'derived' (dai callback STT), 'none'. */
   acousticSource?: 'native-ios' | 'derived' | 'none';
+  /** RC17.1: confidenza 0..1 del riconoscitore; null/0 = non fornita. */
+  confidence?: number | null;
 }
 
 /**
@@ -125,6 +127,8 @@ export async function runOfflineSttSession(
   // Aggreghiamo volume (onVolumeChange) e timing (durata, partial→final gap)
   // dal recognizer stesso. Nessun secondo microfono.
   const tStart = Date.now();
+  // RC17.1 — confidenza del riconoscitore (se fornita dal sistema).
+  let lastConfidence: number | null = null;
   let tLastPartial = 0;
   let tFirstPartial = 0;
   // sumVolume intentionally kept: lo manteniamo per futuro averageVolume,
@@ -160,7 +164,8 @@ export async function runOfflineSttSession(
     // il DI usa; nessun upload audio, nessun invio testo al backend
     // legacy — il backend DI riceve il testo tramite il WS Device
     // Intelligence /api/device/converse-ws nel passo successivo del turno.
-    onFinal: (text: string) => {
+    onFinal: (text: string, conf?: number | null) => {
+      if (typeof conf === 'number' && Number.isFinite(conf)) lastConfidence = conf;
       resolveFinal((text || '').trim());
     },
     // === OLLENYA 18.3-rc7 — path per silenzio / rilascio senza voce =========
@@ -354,6 +359,7 @@ export async function runOfflineSttSession(
     text: finalText,
     acousticAvailable: true,  // sempre true: forniamo almeno i derivati
     onDeviceConfirmed: true,
+    confidence: lastConfidence,
   };
   if (snap && (snap.pitchHz !== undefined || snap.rmsDb !== undefined)) {
     out.acoustic = snap;

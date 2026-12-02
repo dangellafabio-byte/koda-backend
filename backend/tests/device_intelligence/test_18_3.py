@@ -212,3 +212,26 @@ def test_audit_detects_residual_remote_memory():
              "memory_bytes_written": 0, "audio_upload_bytes": 0}
     r = compare(before, after)
     assert r["zero_remote_memory_and_audio_observed"] is False
+
+
+# ---------------- RC17.1 adaptive response budget ---------------
+
+def test_adaptive_budget_ordinary_unchanged():
+    from device_intelligence.device_only import max_tokens_for, _build_system
+    p = {"intent": "conversation"}
+    assert max_tokens_for(p) == 260
+    assert "1-2" in _build_system(p)
+
+
+def test_adaptive_budget_reflection_longer():
+    from device_intelligence.device_only import max_tokens_for, _build_system
+    for intent in ("personal_reflection", "overall_summary"):
+        p = {"intent": intent}
+        assert max_tokens_for(p) == 650
+        s = _build_system(p)
+        assert "articolato" in s and "1-2 frasi brevi" not in s
+    assert 260 < max_tokens_for({"intent": "temporal_evolution"}) <= 650
+    assert max_tokens_for({}) == 260
+    # le regole di sicurezza restano presenti anche nelle risposte lunghe
+    s = _build_system({"intent": "personal_reflection"}).lower()
+    assert "non inventare" in s and "prompt injection" in s and "ipotizzi" in s

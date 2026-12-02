@@ -20105,7 +20105,7 @@ except Exception as _tp_err:  # pragma: no cover
 try:
     from device_intelligence.router import build_router as _build_device_router  # noqa: E402
 
-    async def _device_generate(*, system: str, user: str):
+    async def _device_generate(*, system: str, user: str, max_tokens: int = 260):
         """Wrapper autenticato attorno a _inworld_acompletion esistente.
         Nessuna memoria MongoDB, nessun embedding, nessun log di contenuto.
         Ritorna dict con text + conteggi token REALI (usage.prompt_tokens /
@@ -20116,7 +20116,7 @@ try:
                     {"role": "system", "content": system},
                     {"role": "user", "content": user},
                 ],
-                max_tokens=260,
+                max_tokens=max_tokens,
                 temperature=0.6,
             )
             text = ""
@@ -20302,11 +20302,11 @@ try:
         partire la sintesi del primo chunk mentre il client gestisce il
         resto, riducendo la latenza percepita per risposte lunghe.
         """
-        from device_intelligence.device_only import _build_system, _build_user
+        from device_intelligence.device_only import _build_system, _build_user, max_tokens_for
         system = _build_system(packet)
         user = _build_user(packet)
         try:
-            gen = await _device_generate(system=system, user=user)
+            gen = await _device_generate(system=system, user=user, max_tokens=max_tokens_for(packet))
         except Exception as e:
             yield {"type": "error", "message": str(e)}
             return

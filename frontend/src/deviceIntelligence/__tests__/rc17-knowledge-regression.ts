@@ -117,6 +117,30 @@ const DAY = 86_400_000;
     check('ripristino su memoria esistente bloccato', blocked);
   }
 
+  // RC17.1 — conversazioni precedenti all'aggiornamento: indicizzate
+  {
+    const d = new DatabaseSync(':memory:');
+    const raw: MemoryDatabase = {
+      execAsync: async s => { d.exec(s); },
+      getAllAsync: async <T>(s: string, ...a: (string | number)[]) => d.prepare(s).all(...a) as T[],
+      runAsync: async (s, ...a) => d.prepare(s).run(...a),
+      withExclusiveTransactionAsync: async task => { d.exec('BEGIN IMMEDIATE'); try { await task(raw); d.exec('COMMIT'); } catch (e) { d.exec('ROLLBACK'); throw e; } },
+    };
+    // schema RC16 (senza tabelle RC17) con dati già presenti
+    d.exec("CREATE TABLE local_facts (account TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, revision INTEGER NOT NULL, deleted INTEGER NOT NULL, PRIMARY KEY(account,key))");
+    d.exec("CREATE TABLE local_turns (id INTEGER PRIMARY KEY AUTOINCREMENT, account TEXT NOT NULL, ts INTEGER NOT NULL, role TEXT NOT NULL, mode TEXT NOT NULL, text TEXT NOT NULL)");
+    d.prepare("INSERT INTO local_facts VALUES('o@x.it','family.figlia','Ha una figlia di 4 anni',1,0)").run();
+    d.prepare("INSERT INTO local_turns(account,ts,role,mode,text) VALUES('o@x.it',?, 'user','ptt','Domenica vado in moto in montagna con gli amici')").run(now - 200 * DAY);
+    d.prepare("INSERT INTO local_turns(account,ts,role,mode,text) VALUES('o@x.it',?, 'user','ptt:incerto','la moto rossa del vicino è mia')").run(now - 100 * DAY);
+    const old = new MemoryStore(raw, 'o@x.it');
+    await old.init();
+    check('aggiornamento: ricordi e conversazioni preservati', (await old.list()).length === 1 && (await old.countTurns()) === 2);
+    while ((await old.indexPending(1000)) > 0) { /* backfill */ }
+    const ko = await buildKnowledgeContext(old, 'ti ricordi delle mie motociclette?', 'memory_recall', {now});
+    check('aggiornamento: conversazione pre-RC17 ritrovata', /montagna/.test(ko.lines.join(' ')), ko.lines);
+    check('frase a bassa confidenza non indicizzata', !/vicino/.test(ko.lines.join(' ')), ko.lines);
+  }
+
   // Cancellazione totale
   await store.eraseAccount();
   const p3 = await store.factHistory().catch(() => []);

@@ -41,11 +41,11 @@ export class MemoryStore {
   async indexPending(limit = 300): Promise<number> {
     const meta = await this.db.getAllAsync<{last_turn_id: number}>('SELECT last_turn_id FROM local_index_meta WHERE account=?', this.account);
     const last = meta[0]?.last_turn_id ?? 0;
-    const rows = await this.db.getAllAsync<{id: number; ts: number; text: string; role: string}>('SELECT id,ts,text,role FROM local_turns WHERE account=? AND id>? ORDER BY id ASC LIMIT ?', this.account, last, limit);
+    const rows = await this.db.getAllAsync<{id: number; ts: number; text: string; role: string; mode: string}>('SELECT id,ts,text,role,mode FROM local_turns WHERE account=? AND id>? ORDER BY id ASC LIMIT ?', this.account, last, limit);
     if (!rows.length) return 0;
     await this.db.withExclusiveTransactionAsync(async tx => {
       for (const r of rows) {
-        if (r.role !== 'user') continue;
+        if (r.role !== 'user' || String(r.mode || '').includes(':incerto')) continue;
         for (const t of detectTopics(r.text)) await tx.runAsync('INSERT OR IGNORE INTO local_turn_topics(account,turn_id,ts,topic) VALUES(?,?,?,?)', this.account, r.id, r.ts, t);
       }
       await tx.runAsync('INSERT INTO local_index_meta(account,last_turn_id) VALUES(?,?) ON CONFLICT(account) DO UPDATE SET last_turn_id=excluded.last_turn_id', this.account, rows[rows.length - 1].id);
