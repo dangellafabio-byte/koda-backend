@@ -19,7 +19,7 @@
  * usiamo `expo-speech` con la stessa stringa — voce robotica ma comunque
  * comunica il concetto (fail-open).
  */
-import { Audio } from "expo-av";
+import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from "expo-audio";
 import * as Speech from "expo-speech";
 import { getIntroAsset } from "./introAssetProvider";
 
@@ -27,7 +27,7 @@ import { getIntroAsset } from "./introAssetProvider";
 // Un solo flag per l'intera sessione app (reset al restart).
 let _sessionQuotaExhausted = false;
 let _audioPlayedThisSession = false;
-let _cachedSound: Audio.Sound | null = null;
+let _cachedSound: AudioPlayer | null = null;
 
 const FALLBACK_TEXT =
   "Hai finito i minuti voce di questo mese. La voce ha bisogno di minuti " +
@@ -51,7 +51,7 @@ export function resetQuotaExhaustedSession(): void {
   _audioPlayedThisSession = false;
   if (_cachedSound) {
     try {
-      _cachedSound.unloadAsync().catch(() => {});
+      _cachedSound.remove();
     } catch {}
     _cachedSound = null;
   }
@@ -77,36 +77,27 @@ export async function handleQuotaExhausted(): Promise<void> {
   try {
     // Configura audio session per playback (rispetta silent mode iOS)
     try {
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: false,
-        playsInSilentModeIOS: true,
-        shouldDuckAndroid: true,
-        playThroughEarpieceAndroid: false,
-        staysActiveInBackground: false,
+      await setAudioModeAsync({
+        allowsRecording: false,
+        playsInSilentMode: true,
+        interruptionMode: "duckOthers",
+        shouldPlayInBackground: false,
       });
     } catch {}
 
-    // Carica asset statico dal bundle
-    const { sound } = await Audio.Sound.createAsync(
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      getIntroAsset("quota_exhausted"),
-      { shouldPlay: true, volume: 1.0 }
-    );
+    // Carica asset statico dal bundle (expo-audio; expo-av rimosso in SDK 55)
+    const sound = createAudioPlayer(getIntroAsset("quota_exhausted"));
     _cachedSound = sound;
-
+    sound.volume = 1.0;
     // Auto-unload dopo playback per liberare memoria
-    sound.setOnPlaybackStatusUpdate((status) => {
-      if (
-        status.isLoaded &&
-        (status.didJustFinish ||
-          (!status.isPlaying && status.positionMillis > 0 && status.durationMillis
-            ? status.positionMillis >= status.durationMillis - 50
-            : false))
-      ) {
-        sound.unloadAsync().catch(() => {});
+    const sub = sound.addListener("playbackStatusUpdate", (status) => {
+      if (status.didJustFinish) {
+        sub.remove();
+        try { sound.remove(); } catch {}
         if (_cachedSound === sound) _cachedSound = null;
       }
     });
+    sound.play();
   } catch (e) {
     // Fallback: expo-speech con testo statico (voce robotica).
     // Zero costo, garantisce che l'utente riceva il messaggio anche se
